@@ -1,0 +1,173 @@
+{
+  "owner": "Qua-Drant",
+  "year": 2026,
+  "window_start_utc": "2026-01-01T00:00:00Z",
+  "window_end_utc": "2026-12-20T23:59:59Z",
+  "as_of_utc": "2026-12-20",
+  "metric": "public_commits",
+  "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
+  "restricted_contributions_count": 0,
+  "total_public_commits": 332,
+  "total_public_contributions": 445,
+  "peak_month": "DEC",
+  "months": [
+    {
+      "month": "JAN",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "FEB",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "MAR",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "APR",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "MAY",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "JUN",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "JUL",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "AUG",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "SEP",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "OCT",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "NOV",
+      "commits": 103,
+      "dominant_lang": "TS",
+      "languages": {
+        "TS": 42,
+        "RUST": 31,
+        "PY": 30
+      }
+    },
+    {
+      "month": "DEC",
+      "commits": 229,
+      "dominant_lang": "PY",
+      "languages": {
+        "PY": 128,
+        "RUST": 39,
+        "TS": 28,
+        "VUE": 27,
+        "C++": 4,
+        "MATLAB": 2,
+        "OTHER": 1
+      }
+    }
+  ],
+  "repositories": [
+    {
+      "name": "GAMOF",
+      "display_name": "GAMOF",
+      "url": "https://github.com/Qua-Drant/GAMOF",
+      "language": "Python",
+      "stars": 1,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "Tideline",
+      "display_name": "Tideline",
+      "url": "https://github.com/Qua-Drant/Tideline",
+      "language": "TypeScript",
+      "stars": 39,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "VoxAero",
+      "display_name": "VoxAero",
+      "url": "https://github.com/Qua-Drant/VoxAero",
+      "language": "Python",
+      "stars": 4,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "2025_LiDAR_PCTools",
+      "display_name": "2025_LiDAR_PCTools",
+      "url": "https://github.com/Qua-Drant/2025_LiDAR_PCTools",
+      "language": "C++",
+      "stars": 3,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "P2Txt",
+      "display_name": "P2Txt",
+      "url": "https://github.com/Qua-Drant/P2Txt",
+      "language": "Python",
+      "stars": 0,
+      "fallback_tag": "3D",
+      "is_private": false
+    },
+    {
+      "name": "gpool",
+      "display_name": "gpool",
+      "url": "https://github.com/Qua-Drant/gpool",
+      "language": "Python",
+      "stars": 4,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "strandline",
+      "display_name": "Strandline",
+      "url": "https://github.com/Qua-Drant/strandline",
+      "language": "Rust",
+      "stars": 2,
+      "fallback_tag": null,
+      "is_private": false
+    },
+    {
+      "name": "Tuneprint",
+      "display_name": "Tuneprint",
+      "url": "https://github.com/Qua-Drant/Tuneprint",
+      "language": "Vue",
+      "stars": 0,
+      "fallback_tag": "AI",
+      "is_private": false
+    }
+  ]
+}
