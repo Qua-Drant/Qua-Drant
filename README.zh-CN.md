@@ -1,24 +1,46 @@
-<p align="right"><a href="./README.md">English</a></p>
-
 <div align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg"><img src="./assets/hero-light.svg" alt="Qua-Drant — 8-bit 昼夜雪山山谷头图" width="100%"></picture>
 </div>
 
+<div align="center">
+
 <details>
 <summary><strong>城市导览</strong></summary>
 
-| 分区 | 内容概览 |
-| --- | --- |
-| **代表作品** | Tideline 航海工作台与 VoxAero 三维孪生 |
-| **三维科研** | GAMOF、LiDAR 点云与 P2Txt 多视图 |
-| **系统与工具** | gpool、Strandline 与 Tuneprint |
-| **灯下日常** | 书桌台灯与四季像素提交城 |
+<table>
+  <thead>
+    <tr>
+      <th width="560" align="left">分区</th>
+      <th width="1440" align="left">内容概览</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left"><strong>代表作品</strong></td>
+      <td align="left">Tideline 航海工作台与 VoxAero 三维孪生</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>三维科研</strong></td>
+      <td align="left">GAMOF、LiDAR 点云与 P2Txt 多视图</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>系统与工具</strong></td>
+      <td align="left">gpool、Strandline 与 Tuneprint</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>灯下日常</strong></td>
+      <td align="left">书桌台灯与四季像素提交城</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
+</div>
+
 <p align="center">
-  你好，我是 <strong>Qua-Drant</strong>——专注<strong>三维城市重建与空间视觉</strong>科研，<br>
-  也打磨安静、顺手的独立工具。
+  你好，我是 <strong>Qua-Drant</strong>——专注<strong>三维城市重建、摄影测量与空间视觉</strong>研究，关注多模态激光点云/影像几何与忠实观测的实景三维纹理。<br>
+  论文之外，也打磨安静、顺手的本地优先独立工具——从手绘风 Obsidian 工作台、低空三维数字孪生，到 Rust 磁盘整理器与本地大模型池。<a href="./README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/badge-lang-en-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/badge-lang-en-light.svg"><img src="./assets/badge-lang-en-light.svg" alt="English" width="75" height="19" align="absmiddle"></picture></a>
 </p>
 
 <div align="center">
@@ -61,32 +83,32 @@
   </tr>
 </table>
 
-<table>
+<table align="center">
   <tbody>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>
-      <td valign="middle">C++/PCL 激光点云与单木分割工具</td>
-      <td align="right" valign="middle"><code>C++ · <!-- stats:star:2025_LiDAR_PCTools -->★3<!-- /stats:star:2025_LiDAR_PCTools --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>
+      <td width="1160" valign="middle">C++/PCL 激光点云与单木分割工具</td>
+      <td width="400" align="right" valign="middle"><code>C++ · <!-- stats:star:2025_LiDAR_PCTools -->★3<!-- /stats:star:2025_LiDAR_PCTools --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-p2txt-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-p2txt-light.svg"><img src="./assets/tool-p2txt-light.svg" alt="P2Txt" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/P2Txt">P2Txt</a></strong></td>
-      <td valign="middle">点云多视图投影与视觉大模型分析</td>
-      <td align="right" valign="middle"><code>Python · <!-- stats:star:P2Txt -->3D<!-- /stats:star:P2Txt --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-p2txt-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-p2txt-light.svg"><img src="./assets/tool-p2txt-light.svg" alt="P2Txt" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/P2Txt">P2Txt</a></strong></td>
+      <td width="1160" valign="middle">点云多视图投影与视觉大模型分析</td>
+      <td width="400" align="right" valign="middle"><code>Python · <!-- stats:star:P2Txt -->3D<!-- /stats:star:P2Txt --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-gpool-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-gpool-light.svg"><img src="./assets/tool-gpool-light.svg" alt="gpool" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/gpool">gpool</a></strong></td>
-      <td valign="middle">本地多账号流式大模型网关池</td>
-      <td align="right" valign="middle"><code>Python · <!-- stats:star:gpool -->★4<!-- /stats:star:gpool --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-gpool-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-gpool-light.svg"><img src="./assets/tool-gpool-light.svg" alt="gpool" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/gpool">gpool</a></strong></td>
+      <td width="1160" valign="middle">本地多账号流式大模型网关池</td>
+      <td width="400" align="right" valign="middle"><code>Python · <!-- stats:star:gpool -->★4<!-- /stats:star:gpool --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-strandline-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-strandline-light.svg"><img src="./assets/tool-strandline-light.svg" alt="Strandline" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/strandline">Strandline</a></strong></td>
-      <td valign="middle">Tauri + Rust 安全磁盘空间地图与整理</td>
-      <td align="right" valign="middle"><code>Rust · <!-- stats:star:strandline -->★2<!-- /stats:star:strandline --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-strandline-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-strandline-light.svg"><img src="./assets/tool-strandline-light.svg" alt="Strandline" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/strandline">Strandline</a></strong></td>
+      <td width="1160" valign="middle">Tauri + Rust 安全磁盘空间地图与整理</td>
+      <td width="400" align="right" valign="middle"><code>Rust · <!-- stats:star:strandline -->★2<!-- /stats:star:strandline --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-tuneprint-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-tuneprint-light.svg"><img src="./assets/tool-tuneprint-light.svg" alt="Tuneprint" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/Tuneprint">Tuneprint</a></strong></td>
-      <td valign="middle">AI 乐评生成与声纹黑胶卡片工具</td>
-      <td align="right" valign="middle"><code>Vue · <!-- stats:star:Tuneprint -->AI<!-- /stats:star:Tuneprint --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-tuneprint-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-tuneprint-light.svg"><img src="./assets/tool-tuneprint-light.svg" alt="Tuneprint" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/Tuneprint">Tuneprint</a></strong></td>
+      <td width="1160" valign="middle">AI 乐评生成与声纹黑胶卡片工具</td>
+      <td width="400" align="right" valign="middle"><code>Vue · <!-- stats:star:Tuneprint -->AI<!-- /stats:star:Tuneprint --></code></td>
     </tr>
   </tbody>
 </table>
