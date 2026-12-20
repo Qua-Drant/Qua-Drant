@@ -1,0 +1,38 @@
+name: Sync profile stats
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  # Temporary: feature-branch dry run only, removed before review.
+  push:
+    branches: ['feat/sync-profile-actions']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-profile-stats
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Refresh public stats
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 --version
+          python3 scripts/update_profile_data.py --live
+
+      # Temporary dry run: report the diff, never commit or push.
+      - name: Dry run summary
+        run: |
+          git status --short
+          git diff --stat
+          git diff -- data/profile-stats.json
