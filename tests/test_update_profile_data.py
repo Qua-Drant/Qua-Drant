@@ -4,13 +4,18 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
+import inspect
 import io
 import json
+import os
 import shutil
 import socket
 import sys
 import tempfile
+import types
 import unittest
+import unittest.mock
 import urllib.error
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -545,6 +550,548 @@ class TestS4IdempotencyAndAtomicRollback(unittest.TestCase):
             upd.sync_profile(ws, orig_stats, write_json=True)
             restored = _snapshot_bytes(ws)
             self.assertEqual(restored, baseline)
+
+
+def _raise(exc: Exception) -> Any:
+    def _open(req: Any, timeout: float = 15.0) -> FakeHTTPResponse:
+        raise exc
+    return _open
+
+
+# Failure kinds of one upstream call. The GraphQL error body follows the documented GitHub shape
+# for an integration token lacking access ({"data": null, "errors": [{"type": "FORBIDDEN", ...}]}).
+FAILURE_KINDS: Dict[str, Any] = {
+    "http_401": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))),
+    "http_403": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b""))),
+    "http_502": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b""))),
+    "timeout": lambda req: (_ for _ in ()).throw(socket.timeout("timed out")),
+    "url_timeout": lambda req: (_ for _ in ()).throw(urllib.error.URLError(socket.timeout("read timeout"))),
+    "text_html": lambda req: FakeHTTPResponse(200, b"<html>busy</html>", content_type="text/html; charset=utf-8"),
+    "text_plain": lambda req: FakeHTTPResponse(200, b"busy", content_type="text/plain"),
+    "empty_body": lambda req: FakeHTTPResponse(200, b""),
+    "malformed_json": lambda req: FakeHTTPResponse(200, b"{not-json"),
+    "wrong_shape": lambda req: FakeHTTPResponse(200, b'"just a string"'),
+    "graphql_errors": lambda req: FakeHTTPResponse(200, json.dumps({
+        "data": None,
+        "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}],
+    }).encode("utf-8")),
+}
+
+FALLBACK_OWNED_KEYS = ("window_start_utc", "window_end_utc", "as_of_utc", "total_public_commits", "peak_month", "months")
+
+
+def _live_repos_with(**stars: int) -> List[Dict[str, Any]]:
+    payload = _sample_live_repos_payload()
+    for repo in payload:
+        if repo["name"] in stars:
+            repo["stargazers_count"] = stars[repo["name"]]
+    return payload
+
+
+def _routing_opener(rest: Any, graphql: Any, seen: Optional[List[Any]] = None) -> Any:
+    def _open(req: Any, timeout: float = 15.0) -> FakeHTTPResponse:
+        if seen is not None:
+            seen.append(req)
+        if "/graphql" in req.full_url:
+            return graphql(req)
+        if "/repos" in req.full_url:
+            return rest(req)
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+    return _open
+
+
+def _ok_json(payload: Any) -> Any:
+    return lambda req: FakeHTTPResponse(200, json.dumps(payload).encode("utf-8"))
+
+
+class TestLiveFallbackKeepsPreviousValues(unittest.TestCase):
+    """--live degradation: each item that cannot be fetched keeps its previous snapshot value."""
+
+    def setUp(self) -> None:
+        self.previous = upd.load_stats_file(ROOT_DIR / "data" / "profile-stats.json")
+        self.previous_frozen = json.dumps(self.previous, sort_keys=True)
+        self.logs: List[str] = []
+
+    def _run(self, opener: Any) -> Dict[str, Any]:
+        result = upd.fetch_live_stats_with_fallback(
+            self.previous, as_of_utc="2026-12-21", token="dummy-test-token", opener=opener, log=self.logs.append
+        )
+        # The previous snapshot object is never mutated
+        self.assertEqual(json.dumps(self.previous, sort_keys=True), self.previous_frozen)
+        return result
+
+    def _stars(self, stats: Dict[str, Any]) -> Dict[str, int]:
+        return {r["name"]: r["stars"] for r in stats["repositories"]}
+
+    def test_token_read_from_github_token_then_gh_token_and_never_logged(self) -> None:
+        cases = [
+            ({"GITHUB_TOKEN": "ghs_env_primary", "GH_TOKEN": "gho_env_secondary"}, "Bearer ghs_env_primary"),
+            ({"GH_TOKEN": "gho_env_secondary"}, "Bearer gho_env_secondary"),
+            ({}, None),
+        ]
+        for env, expected in cases:
+            with self.subTest(env=sorted(env)):
+                seen: List[Any] = []
+                clean = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+                clean.update(env)
+                with unittest.mock.patch.dict(os.environ, clean, clear=True):
+                    self.logs.clear()
+                    upd.fetch_live_stats_with_fallback(
+                        self.previous,
+                        as_of_utc="2026-12-21",
+                        opener=_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(_sample_live_graphql_payload()), seen),
+                        log=self.logs.append,
+                    )
+                self.assertEqual(len(seen), 2)
+                for req in seen:
+                    self.assertEqual(req.get_header("Authorization"), expected)
+                for secret in env.values():
+                    self.assertFalse(any(secret in line for line in self.logs))
+
+    def test_all_items_refreshed_when_every_call_succeeds(self) -> None:
+        opener = _routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_sample_live_graphql_payload()))
+        result = self._run(opener)
+        strict = upd.fetch_live_stats(
+            as_of_utc="2026-12-21",
+            token="dummy-test-token",
+            opener=_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_sample_live_graphql_payload())),
+        )
+        self.assertEqual(result, strict)
+        self.assertFalse(any(line.startswith("WARNING") for line in self.logs))
+
+    def test_rest_failure_keeps_all_stars_and_still_refreshes_graphql_items(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                self.logs.clear()
+                result = self._run(_routing_opener(failing, _ok_json(_sample_live_graphql_payload())))
+                self.assertEqual(result["repositories"], self.previous["repositories"])
+                self.assertEqual(result["total_public_commits"], 321)
+                self.assertEqual(result["total_public_contributions"], 433)
+                self.assertEqual(result["as_of_utc"], "2026-12-21")
+                self.assertTrue(any("WARNING" in line and "stars (all repositories)" in line for line in self.logs))
+
+    def test_graphql_failure_keeps_commits_and_contributions_and_still_refreshes_stars(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                self.logs.clear()
+                result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), failing))
+                for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+                    self.assertEqual(result[key], self.previous[key], key)
+                self.assertEqual(self._stars(result)["Tideline"], 45)
+                expected_stars = self._stars(self.previous)
+                expected_stars["Tideline"] = 45
+                self.assertEqual(self._stars(result), expected_stars)
+                self.assertTrue(any("WARNING" in line and "contributions and commits" in line for line in self.logs))
+
+    def test_both_calls_failing_returns_previous_snapshot_unchanged(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                result = self._run(_routing_opener(failing, failing))
+                self.assertEqual(json.dumps(result, sort_keys=True), self.previous_frozen)
+
+    def test_single_repository_missing_or_invalid_keeps_only_that_star(self) -> None:
+        missing = [r for r in _live_repos_with(Tideline=45) if r["name"] != "gpool"]
+        invalid = _live_repos_with(Tideline=45, gpool=-1)
+        for label, payload in (("missing", missing), ("invalid", invalid)):
+            with self.subTest(case=label):
+                self.logs.clear()
+                result = self._run(_routing_opener(_ok_json(payload), _ok_json(_sample_live_graphql_payload())))
+                stars = self._stars(result)
+                self.assertEqual(stars["gpool"], self._stars(self.previous)["gpool"])
+                self.assertEqual(stars["Tideline"], 45)
+                self.assertEqual([r["name"] for r in result["repositories"]], [s["name"] for s in upd.REQUIRED_REPOS])
+                self.assertTrue(any("stars (gpool)" in line for line in self.logs))
+                self.assertTrue(any("refreshed 7/8" in line for line in self.logs))
+
+    def test_private_repository_in_rest_keeps_all_stars(self) -> None:
+        payload = _live_repos_with(Tideline=45)
+        payload.append({"name": "secret-lab", "private": True, "stargazers_count": 9, "language": "Python"})
+        result = self._run(_routing_opener(_ok_json(payload), _ok_json(_sample_live_graphql_payload())))
+        self.assertEqual(result["repositories"], self.previous["repositories"])
+        self.assertTrue(any("PRIVACY_GUARD_ERROR" in line for line in self.logs))
+
+    def test_restricted_or_private_graphql_data_keeps_commits_and_contributions(self) -> None:
+        for label, gql in (
+            ("restricted", _sample_live_graphql_payload(restricted=4)),
+            ("private_repo", _sample_live_graphql_payload(include_private_repo=True)),
+        ):
+            with self.subTest(case=label):
+                result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+                for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+                    self.assertEqual(result[key], self.previous[key], key)
+
+    def test_contributions_calendar_missing_keeps_only_contributions(self) -> None:
+        gql = _sample_live_graphql_payload(total_contributions=433)
+        del gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        # Live commits (321) stay below the previous contributions total (445), so the merge is consistent
+        result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+        self.assertEqual(result["total_public_contributions"], self.previous["total_public_contributions"])
+        self.assertEqual(result["total_public_commits"], 321)
+        self.assertEqual(result["as_of_utc"], "2026-12-21")
+        self.assertTrue(any("[PAYLOAD_FORMAT_ERROR] contributions:" in line for line in self.logs))
+
+    def test_commit_nodes_malformed_keeps_only_commit_months(self) -> None:
+        gql = _sample_live_graphql_payload(total_contributions=470)
+        gql["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"] = None
+        result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+        for key in FALLBACK_OWNED_KEYS:
+            self.assertEqual(result[key], self.previous[key], key)
+        self.assertEqual(result["total_public_contributions"], 470)
+        self.assertTrue(any("[PAYLOAD_FORMAT_ERROR] commits:" in line for line in self.logs))
+
+    def test_inconsistent_partial_merge_keeps_both_graphql_items(self) -> None:
+        # New commits exceed the retained contributions total -> keep both previous values together
+        gql = _sample_live_graphql_payload()
+        del gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        gql["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"].append(
+            {"occurredAt": "2026-12-19T10:00:00Z", "commitCount": 200}
+        )
+        result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(gql)))
+        for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+            self.assertEqual(result[key], self.previous[key], key)
+        self.assertEqual(self._stars(result)["Tideline"], 45)
+
+
+class TestLiveMainEndToEnd(unittest.TestCase):
+    """main(--live) against an isolated workspace copy: exit codes, written bytes, logs, undo."""
+
+    TOKEN = "ghs_unit_test_secret_value"
+
+    def _main(self, ws: Path, opener: Any) -> Any:
+        out, err = io.StringIO(), io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        env["GITHUB_TOKEN"] = self.TOKEN
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(upd.urllib.request, "urlopen", opener), \
+                unittest.mock.patch.object(sys, "stdout", out), \
+                unittest.mock.patch.object(sys, "stderr", err):
+            rc = upd.main(["--live", "--root", str(ws), "--as-of", "2026-12-21"])
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_everything_failing_exits_zero_and_leaves_all_files_byte_identical(self) -> None:
+        for kind in ("http_403", "timeout", "text_html", "graphql_errors"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as td:
+                ws = _make_sample_workspace(Path(td))
+                before = _snapshot_bytes(ws)
+                failing = FAILURE_KINDS[kind]
+                rc, out, err = self._main(ws, _routing_opener(failing, failing))
+                self.assertEqual(rc, 0)
+                self.assertIn("updated 0 file(s)", out)
+                self.assertIn("stars (all repositories)", err)
+                self.assertIn("contributions and commits", err)
+                self.assertEqual(_snapshot_bytes(ws), before)
+
+    def test_partial_success_changes_only_target_bytes_and_undo_restores_all_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before = _snapshot_bytes(ws)
+            rc, out, err = self._main(
+                ws, _routing_opener(_ok_json(_live_repos_with(Tideline=45)), FAILURE_KINDS["http_403"])
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("updated 3 file(s)", out)
+            after = _snapshot_bytes(ws)
+            # Commit City SVGs carry no star data -> untouched
+            self.assertEqual(after["assets/commit-city-light.svg"], before["assets/commit-city-light.svg"])
+            self.assertEqual(after["assets/commit-city-dark.svg"], before["assets/commit-city-dark.svg"])
+            old_tok = "<!-- stats:star:Tideline -->★39<!-- /stats:star:Tideline -->"
+            new_tok = "<!-- stats:star:Tideline -->★45<!-- /stats:star:Tideline -->"
+            for rel in ("README.md", "README.zh-CN.md"):
+                self.assertEqual(after[rel].decode("utf-8").replace(new_tok, old_tok).encode("utf-8"), before[rel])
+            new_json = json.loads(after["data/profile-stats.json"].decode("utf-8"))
+            old_json = json.loads(before["data/profile-stats.json"].decode("utf-8"))
+            for repo in new_json["repositories"]:
+                if repo["name"] == "Tideline":
+                    self.assertEqual(repo["stars"], 45)
+                    repo["stars"] = 39
+            self.assertEqual(new_json, old_json)
+
+            # Undo: restore the previous snapshot and regenerate offline -> every file byte-identical
+            (ws / "data" / "profile-stats.json").write_bytes(before["data/profile-stats.json"])
+            undo_out = io.StringIO()
+            with unittest.mock.patch.object(sys, "stdout", undo_out):
+                self.assertEqual(upd.main(["--input", "data/profile-stats.json", "--root", str(ws)]), 0)
+            self.assertIn("updated 2 file(s)", undo_out.getvalue())
+            self.assertEqual(_snapshot_bytes(ws), before)
+
+    def test_unusable_previous_snapshot_keeps_strict_failure_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            (ws / "data" / "profile-stats.json").write_text("{broken", encoding="utf-8")
+            before = _snapshot_bytes(ws)
+            failing = FAILURE_KINDS["http_403"]
+            rc, out, err = self._main(ws, _routing_opener(failing, failing))
+            self.assertEqual(rc, 1)
+            self.assertIn("ERROR [HTTP_STATUS_ERROR]", err)
+            self.assertEqual(_snapshot_bytes(ws), before)
+
+
+class _FrozenDateTime(dt.datetime):
+    """datetime whose now() returns a fixed instant, to pin the script's UTC clock."""
+
+    frozen: dt.datetime = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc)
+
+    @classmethod
+    def now(cls, tz: Optional[dt.tzinfo] = None) -> dt.datetime:  # type: ignore[override]
+        return cls.frozen.astimezone(tz) if tz is not None else cls.frozen.replace(tzinfo=None)
+
+
+def _frozen_clock(instant: dt.datetime) -> Any:
+    """Pin the clock seen by update_profile_data (its module-level ``dt`` only)."""
+    _FrozenDateTime.frozen = instant
+    return unittest.mock.patch.object(
+        upd, "dt", types.SimpleNamespace(datetime=_FrozenDateTime, timezone=dt.timezone)
+    )
+
+
+def _graphql_payload_for_year(year: int, **kwargs: Any) -> Dict[str, Any]:
+    """The sample GraphQL payload with every occurredAt moved from 2026 to ``year``."""
+    text = json.dumps(_sample_live_graphql_payload(**kwargs)).replace('"2026-', f'"{year}-')
+    return json.loads(text)
+
+
+def _graphql_window(req: Any) -> Dict[str, str]:
+    variables = json.loads(req.data.decode("utf-8"))["variables"]
+    return {"from": variables["from"], "to": variables["to"]}
+
+
+NEW_YEAR_2027 = dt.datetime(2027, 1, 5, 3, 23, tzinfo=dt.timezone.utc)
+PERIOD_KEYS = ("year",) + FALLBACK_OWNED_KEYS + ("total_public_contributions",)
+
+
+class TestYearBoundaryWindow(unittest.TestCase):
+    """The query window stays inside the requested calendar year."""
+
+    def test_window_after_new_year_is_capped_at_year_end(self) -> None:
+        expected = ("2026-12-31", "2026-01-01T00:00:00Z", "2026-12-31T23:59:59Z")
+        self.assertEqual(upd._live_window(2026, None, now_utc=NEW_YEAR_2027), expected)
+        with _frozen_clock(NEW_YEAR_2027):
+            self.assertEqual(upd._live_window(2026, None), expected)
+        self.assertEqual(upd._live_window(2026, "2027-01-05"), expected)
+
+    def test_window_within_the_year_is_unchanged(self) -> None:
+        # Expected values follow the previous formula: (today, <year>-01-01T00:00:00Z, <today>T23:59:59Z)
+        for today in ("2026-01-01", "2026-12-20", "2026-12-31"):
+            with self.subTest(today=today):
+                instant = dt.datetime.fromisoformat(f"{today}T23:30:00+00:00")
+                expected = (today, "2026-01-01T00:00:00Z", f"{today}T23:59:59Z")
+                self.assertEqual(upd._live_window(2026, None, now_utc=instant), expected)
+                with _frozen_clock(instant):
+                    self.assertEqual(upd._live_window(2026, None), expected)
+                self.assertEqual(upd._live_window(2026, today), expected)
+        # A non-date --as-of value is passed through exactly as before (validate_stats rejects it later)
+        self.assertEqual(upd._live_window(2026, "bogus"), ("bogus", "2026-01-01T00:00:00Z", "bogusT23:59:59Z"))
+
+    def test_window_before_year_start_is_rejected(self) -> None:
+        for args in ((2027, None, dt.datetime(2026, 12, 20, tzinfo=dt.timezone.utc)), (2027, "2026-12-31", None)):
+            with self.subTest(args=args[:2]):
+                with self.assertRaises(upd.InvalidWindowError):
+                    upd._live_window(*args)
+
+    def test_strict_fetch_after_new_year_requests_capped_window(self) -> None:
+        seen: List[Any] = []
+        gql = _sample_live_graphql_payload()
+        # Early-2027 activity returned during GitHub's grace period is not counted as 2026 commits
+        gql["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"].append(
+            {"occurredAt": "2027-01-03T10:00:00Z", "commitCount": 9}
+        )
+        with _frozen_clock(NEW_YEAR_2027):
+            live = upd.fetch_live_stats(
+                token="dummy-test-token",
+                opener=_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql), seen),
+            )
+        gql_reqs = [r for r in seen if "/graphql" in r.full_url]
+        self.assertEqual(len(gql_reqs), 1)
+        self.assertEqual(_graphql_window(gql_reqs[0]), {"from": "2026-01-01T00:00:00Z", "to": "2026-12-31T23:59:59Z"})
+        self.assertEqual(live["year"], 2026)
+        self.assertEqual(live["as_of_utc"], "2026-12-31")
+        self.assertEqual(live["window_end_utc"], "2026-12-31T23:59:59Z")
+        self.assertEqual(live["total_public_commits"], 321)
+
+    def test_strict_fetch_for_future_year_sends_no_request(self) -> None:
+        seen: List[Any] = []
+        with _frozen_clock(dt.datetime(2026, 12, 20, tzinfo=dt.timezone.utc)):
+            with self.assertRaises(upd.InvalidWindowError):
+                upd.fetch_live_stats(
+                    year=2027,
+                    token="dummy-test-token",
+                    opener=_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(_sample_live_graphql_payload()), seen),
+                )
+        self.assertEqual(seen, [])
+
+    def test_default_year_is_still_2026(self) -> None:
+        self.assertEqual(upd.build_arg_parser().parse_args(["--live"]).year, 2026)
+        self.assertEqual(inspect.signature(upd.fetch_live_stats).parameters["year"].default, 2026)
+        self.assertEqual(inspect.signature(upd.fetch_live_stats_with_fallback).parameters["year"].default, 2026)
+
+
+class TestYearChangeFallback(unittest.TestCase):
+    """--year/--owner differing from the snapshot: GraphQL items switch together or not at all."""
+
+    def setUp(self) -> None:
+        self.previous = upd.load_stats_file(ROOT_DIR / "data" / "profile-stats.json")
+        self.assertEqual(self.previous["year"], 2026)
+        self.previous_frozen = json.dumps(self.previous, sort_keys=True)
+        self.logs: List[str] = []
+
+    def _run(self, opener: Any, *, year: int = 2027, owner: str = "Qua-Drant", as_of: str = "2027-03-01") -> Dict[str, Any]:
+        self.logs.clear()
+        result = upd.fetch_live_stats_with_fallback(
+            self.previous, owner=owner, year=year, as_of_utc=as_of,
+            token="dummy-test-token", opener=opener, log=self.logs.append,
+        )
+        self.assertEqual(json.dumps(self.previous, sort_keys=True), self.previous_frozen)
+        return result
+
+    def _assert_previous_period_kept(self, result: Dict[str, Any]) -> None:
+        for key in ("owner",) + PERIOD_KEYS:
+            self.assertEqual(result[key], self.previous[key], key)
+        stars = {r["name"]: r["stars"] for r in result["repositories"]}
+        self.assertEqual(stars["Tideline"], 45)
+        self.assertTrue(any(line.startswith("WARNING period change (Qua-Drant 2026 -> ") for line in self.logs), self.logs)
+
+    def test_new_year_with_both_items_fetched_switches_year(self) -> None:
+        seen: List[Any] = []
+        result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_graphql_payload_for_year(2027)), seen))
+        self.assertEqual(result["year"], 2027)
+        self.assertEqual(result["owner"], "Qua-Drant")
+        self.assertEqual(result["as_of_utc"], "2027-03-01")
+        self.assertEqual(result["window_start_utc"], "2027-01-01T00:00:00Z")
+        self.assertEqual(result["window_end_utc"], "2027-03-01T23:59:59Z")
+        self.assertEqual(result["total_public_commits"], 321)
+        self.assertEqual(result["total_public_contributions"], 433)
+        self.assertEqual(result["months"][11]["commits"], 218)
+        gql_req = next(r for r in seen if "/graphql" in r.full_url)
+        self.assertEqual(_graphql_window(gql_req), {"from": "2027-01-01T00:00:00Z", "to": "2027-03-01T23:59:59Z"})
+        # Same result as the strict path for the same inputs
+        strict = upd.fetch_live_stats(
+            year=2027, as_of_utc="2027-03-01", token="dummy-test-token",
+            opener=_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_graphql_payload_for_year(2027))),
+        )
+        self.assertEqual(result, strict)
+        self.assertFalse(any(line.startswith("WARNING") for line in self.logs))
+
+    def test_new_year_with_graphql_failing_keeps_previous_year(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), failing))
+                self._assert_previous_period_kept(result)
+
+    def test_new_year_with_one_item_failing_keeps_previous_year(self) -> None:
+        no_calendar = _graphql_payload_for_year(2027)
+        del no_calendar["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        bad_nodes = _graphql_payload_for_year(2027, total_contributions=470)
+        bad_nodes["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"] = None
+        private = _graphql_payload_for_year(2027, include_private_repo=True)
+        for label, gql in (("commits_ok_contributions_failed", no_calendar),
+                           ("commits_failed_contributions_ok", bad_nodes),
+                           ("private_repo", private)):
+            with self.subTest(case=label):
+                result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(gql)))
+                self._assert_previous_period_kept(result)
+
+    def test_owner_change_switches_together_or_keeps_previous(self) -> None:
+        ok = self._run(
+            _routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_sample_live_graphql_payload())),
+            year=2026, owner="example-user", as_of="2026-12-21",
+        )
+        self.assertEqual(ok["owner"], "example-user")
+        self.assertEqual(ok["total_public_commits"], 321)
+        no_calendar = _sample_live_graphql_payload()
+        del no_calendar["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        kept = self._run(
+            _routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(no_calendar)),
+            year=2026, owner="example-user", as_of="2026-12-21",
+        )
+        for key in ("owner",) + PERIOD_KEYS:
+            self.assertEqual(kept[key], self.previous[key], key)
+        self.assertTrue(any("WARNING period change (Qua-Drant 2026 -> example-user 2026)" in line for line in self.logs))
+
+    def test_future_year_sends_no_graphql_request_and_keeps_previous_year(self) -> None:
+        seen: List[Any] = []
+        result = self._run(
+            _routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_graphql_payload_for_year(2027)), seen),
+            as_of="2026-12-20",
+        )
+        self._assert_previous_period_kept(result)
+        self.assertFalse(any("/graphql" in r.full_url for r in seen))
+        self.assertTrue(any("INVALID_WINDOW_ERROR" in line for line in self.logs))
+
+
+class TestYearBoundaryEndToEnd(unittest.TestCase):
+    """main(--live) and README/SVG year rendering on an isolated workspace copy."""
+
+    TOKEN = TestLiveMainEndToEnd.TOKEN
+
+    def _main(self, ws: Path, opener: Any, argv: List[str], instant: dt.datetime) -> Any:
+        out, err = io.StringIO(), io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        env["GITHUB_TOKEN"] = self.TOKEN
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(upd.urllib.request, "urlopen", opener), \
+                unittest.mock.patch.object(sys, "stdout", out), \
+                unittest.mock.patch.object(sys, "stderr", err), \
+                _frozen_clock(instant):
+            rc = upd.main(["--live", "--root", str(ws)] + argv)
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_live_after_new_year_requests_capped_window(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            seen: List[Any] = []
+            rc, out, err = self._main(
+                ws, _routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(_sample_live_graphql_payload()), seen),
+                [], NEW_YEAR_2027,
+            )
+            self.assertEqual(rc, 0, err)
+            gql_req = next(r for r in seen if "/graphql" in r.full_url)
+            self.assertEqual(_graphql_window(gql_req), {"from": "2026-01-01T00:00:00Z", "to": "2026-12-31T23:59:59Z"})
+            written = json.loads((ws / "data" / "profile-stats.json").read_text(encoding="utf-8"))
+            self.assertEqual(written["year"], 2026)
+            self.assertEqual(written["as_of_utc"], "2026-12-31")
+            self.assertEqual(written["window_end_utc"], "2026-12-31T23:59:59Z")
+
+    def test_live_new_year_with_graphql_failing_keeps_2026_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before = _snapshot_bytes(ws)
+            rc, out, err = self._main(
+                ws, _routing_opener(_ok_json(_sample_live_repos_payload()), FAILURE_KINDS["http_403"]),
+                ["--year", "2027"], NEW_YEAR_2027,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("updated 0 file(s)", out)
+            self.assertIn("WARNING period change (Qua-Drant 2026 -> Qua-Drant 2027)", err)
+            self.assertEqual(_snapshot_bytes(ws), before)
+
+    def test_readme_and_svg_year_follow_stats_and_revert_byte_for_byte(self) -> None:
+        stats = upd.load_stats_file(ROOT_DIR / "data" / "profile-stats.json")
+        self.assertEqual(stats["year"], 2026)
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before = _snapshot_bytes(ws)
+            for rel in ("README.md", "README.zh-CN.md"):
+                self.assertIn("**<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: ", before[rel].decode("utf-8"))
+
+            modified = copy.deepcopy(stats)
+            modified["year"] = 2027
+            modified["as_of_utc"] = "2027-06-15"
+            upd.sync_profile(ws, modified)
+            after = _snapshot_bytes(ws)
+            for rel in ("README.md", "README.zh-CN.md", "assets/commit-city-light.svg", "assets/commit-city-dark.svg"):
+                text = after[rel].decode("utf-8")
+                self.assertNotIn("2026 PUBLIC COMMITS", text, rel)
+                self.assertNotIn("2026-12-20", text, rel)
+                self.assertIn("2027 PUBLIC COMMITS", text, rel)
+            for rel in ("README.md", "README.zh-CN.md"):
+                text = after[rel].decode("utf-8")
+                self.assertIn("**<!-- stats:year -->2027<!-- /stats:year --> PUBLIC COMMITS: ", text)
+                self.assertEqual(text.count("2027"), before[rel].decode("utf-8").count("2026"), rel)
+
+            upd.sync_profile(ws, stats)
+            self.assertEqual(_snapshot_bytes(ws), before)
 
 
 if __name__ == "__main__":

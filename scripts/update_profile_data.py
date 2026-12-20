@@ -7,6 +7,10 @@ Usage:
 
   Live public-data refresh (public repos + public GraphQL commit contributions):
     python scripts/update_profile_data.py --live
+
+  --live reads an optional token from GITHUB_TOKEN or GH_TOKEN. Any item that cannot be
+  fetched (stars per repository, public contributions total, public commit months) keeps
+  its previous value from data/profile-stats.json and is reported as a WARNING on stderr.
 """
 
 from __future__ import annotations
@@ -123,6 +127,11 @@ class PrivacyGuardError(ProfileUpdateError):
 class AtomicWriteError(ProfileUpdateError):
     """Raised when atomic file replacement fails after rollback."""
     code = "ATOMIC_WRITE_ERROR"
+
+
+class InvalidWindowError(ProfileUpdateError):
+    """Raised when the requested year has not started yet, so no query window exists."""
+    code = "INVALID_WINDOW_ERROR"
 
 
 # ---------------------------------------------------------------------------
@@ -343,29 +352,47 @@ def _http_json_request(
             raise PayloadFormatError(f"Malformed JSON from {url}: {exc}") from exc
 
 
-def fetch_live_stats(
-    *,
-    owner: str = "Qua-Drant",
-    year: int = 2026,
-    as_of_utc: Optional[str] = None,
-    token: Optional[str] = None,
-    timeout: float = 15.0,
-    opener: Optional[Callable[..., Any]] = None,
-) -> Dict[str, Any]:
-    """Fetch public repositories and public commit contributions from GitHub APIs."""
-    today_utc = as_of_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    window_start = f"{year}-01-01T00:00:00Z"
-    window_end = f"{today_utc}T23:59:59Z"
-
+def _auth_headers(token: Optional[str]) -> Dict[str, str]:
     auth_token = token if token is not None else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
-    common_headers: Dict[str, str] = {}
+    headers: Dict[str, str] = {}
     if auth_token:
-        common_headers["Authorization"] = f"Bearer {auth_token}"
+        headers["Authorization"] = f"Bearer {auth_token}"
+    return headers
 
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _live_window(
+    year: int,
+    as_of_utc: Optional[str],
+    now_utc: Optional[dt.datetime] = None,
+) -> Tuple[str, str, str]:
+    """Return ``(as_of_utc, window_start_utc, window_end_utc)`` for one calendar year.
+
+    The end date is ``as_of_utc`` (or today in UTC, from ``now_utc`` when given) capped at
+    ``<year>-12-31``, so the window never reaches into the next year. An end date before
+    ``<year>-01-01`` raises InvalidWindowError instead of building an inverted window.
+    """
+    today_utc = as_of_utc or (now_utc or _utc_now()).strftime("%Y-%m-%d")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", today_utc):
+        if today_utc < f"{year}-01-01":
+            raise InvalidWindowError(f"Year {year} has not started as of {today_utc} UTC.")
+        today_utc = min(today_utc, f"{year}-12-31")
+    return today_utc, f"{year}-01-01T00:00:00Z", f"{today_utc}T23:59:59Z"
+
+
+def _fetch_repo_lookup(
+    owner: str,
+    headers: Dict[str, str],
+    timeout: float,
+    opener: Optional[Callable[..., Any]],
+) -> Dict[str, Dict[str, Any]]:
     repos_url = f"https://api.github.com/users/{owner}/repos?per_page=100"
     repos_payload = _http_json_request(
         repos_url,
-        headers=common_headers,
+        headers=headers,
         timeout=timeout,
         opener=opener,
     )
@@ -383,7 +410,25 @@ def fetch_live_stats(
         r_name = item.get("name")
         if isinstance(r_name, str) and r_name:
             repo_lookup[r_name] = item
+    return repo_lookup
 
+
+def _repository_entry(spec: Dict[str, Any], found: Dict[str, Any]) -> Dict[str, Any]:
+    stars = found.get("stargazers_count")
+    if not isinstance(stars, int) or isinstance(stars, bool) or stars < 0:
+        raise PayloadFormatError(f"Invalid stargazers_count for {spec['name']}: {stars!r}")
+    return {
+        "name": spec["name"],
+        "display_name": spec["display_name"],
+        "url": spec["url"],
+        "language": found.get("language") or spec["language"],
+        "stars": stars,
+        "fallback_tag": spec["fallback_tag"],
+        "is_private": False,
+    }
+
+
+def _build_repositories(repo_lookup: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     repositories: List[Dict[str, Any]] = []
     missing_names: List[str] = []
     for spec in REQUIRED_REPOS:
@@ -391,24 +436,23 @@ def fetch_live_stats(
         if found is None:
             missing_names.append(spec["name"])
             continue
-        stars = found.get("stargazers_count")
-        if not isinstance(stars, int) or isinstance(stars, bool) or stars < 0:
-            raise PayloadFormatError(f"Invalid stargazers_count for {spec['name']}: {stars!r}")
-        repositories.append({
-            "name": spec["name"],
-            "display_name": spec["display_name"],
-            "url": spec["url"],
-            "language": found.get("language") or spec["language"],
-            "stars": stars,
-            "fallback_tag": spec["fallback_tag"],
-            "is_private": False,
-        })
+        repositories.append(_repository_entry(spec, found))
     if missing_names:
         raise MissingRepositoryError(
             f"Missing required public repositories from GitHub API: {', '.join(missing_names)}."
         )
+    return repositories
 
-    gql_headers = dict(common_headers)
+
+def _fetch_contributions_collection(
+    owner: str,
+    window_start: str,
+    window_end: str,
+    headers: Dict[str, str],
+    timeout: float,
+    opener: Optional[Callable[..., Any]],
+) -> Dict[str, Any]:
+    gql_headers = dict(headers)
     gql_headers["Content-Type"] = "application/json"
     gql_body = json.dumps({
         "query": GRAPHQL_QUERY,
@@ -442,14 +486,20 @@ def fetch_live_stats(
         raise PrivacyGuardError(
             f"Refusing live GraphQL data with restrictedContributionsCount={restricted} (> 0)."
         )
+    return cc
 
+
+def _parse_total_contributions(cc: Dict[str, Any]) -> int:
     cal = cc.get("contributionCalendar")
     if not isinstance(cal, dict):
         raise PayloadFormatError("Missing 'contributionCalendar' in GraphQL response.")
     total_contribs = cal.get("totalContributions")
     if not isinstance(total_contribs, int) or isinstance(total_contribs, bool) or total_contribs < 0:
         raise PayloadFormatError(f"Invalid contributionCalendar.totalContributions: {total_contribs!r}")
+    return total_contribs
 
+
+def _parse_commit_months(cc: Dict[str, Any], year: int) -> Tuple[List[Dict[str, Any]], Optional[str], int]:
     by_repo = cc.get("commitContributionsByRepository")
     if not isinstance(by_repo, list):
         raise PayloadFormatError("Missing 'commitContributionsByRepository' list in GraphQL response.")
@@ -507,6 +557,26 @@ def fetch_live_stats(
             "dominant_lang": dom_lang,
             "languages": langs_dict,
         })
+    return months_out, peak_month, sum(month_totals)
+
+
+def fetch_live_stats(
+    *,
+    owner: str = "Qua-Drant",
+    year: int = 2026,
+    as_of_utc: Optional[str] = None,
+    token: Optional[str] = None,
+    timeout: float = 15.0,
+    opener: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Fetch public repositories and public commit contributions from GitHub APIs."""
+    today_utc, window_start, window_end = _live_window(year, as_of_utc)
+    common_headers = _auth_headers(token)
+
+    repositories = _build_repositories(_fetch_repo_lookup(owner, common_headers, timeout, opener))
+    cc = _fetch_contributions_collection(owner, window_start, window_end, common_headers, timeout, opener)
+    total_contribs = _parse_total_contributions(cc)
+    months_out, peak_month, total_commits = _parse_commit_months(cc, year)
 
     result = {
         "owner": owner,
@@ -517,13 +587,155 @@ def fetch_live_stats(
         "metric": "public_commits",
         "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
         "restricted_contributions_count": 0,
-        "total_public_commits": sum(month_totals),
+        "total_public_commits": total_commits,
         "total_public_contributions": total_contribs,
         "peak_month": peak_month,
         "months": months_out,
         "repositories": repositories,
     }
     return validate_stats(result)
+
+
+def _warn(log: Callable[[str], None], item: str, exc: ProfileUpdateError) -> None:
+    log(f"WARNING [{exc.code}] {item}: kept previous value(s); {exc}")
+
+
+def _warn_period_kept(log: Callable[[str], None], previous: Dict[str, Any], owner: str, year: int) -> None:
+    log(
+        f"WARNING period change ({previous['owner']} {previous['year']} -> {owner} {year}): "
+        f"kept the whole previous {previous['year']} snapshot (year, window, commits, contributions); "
+        f"refusing to mix it with partial {year} data"
+    )
+
+
+def _apply_new_period(
+    merged: Dict[str, Any],
+    previous: Dict[str, Any],
+    cc: Dict[str, Any],
+    *,
+    owner: str,
+    year: int,
+    window: Tuple[str, str, str],
+    emit: Callable[[str], None],
+) -> Dict[str, Any]:
+    """Switch to a new owner/year only when every GraphQL item is valid; otherwise keep ``merged`` as is."""
+    today_utc, window_start, window_end = window
+    candidate = json.loads(json.dumps(merged))
+    try:
+        months_out, peak_month, total_commits = _parse_commit_months(cc, year)
+        candidate.update({
+            "owner": owner,
+            "year": year,
+            "window_start_utc": window_start,
+            "window_end_utc": window_end,
+            "as_of_utc": today_utc,
+            "total_public_commits": total_commits,
+            "total_public_contributions": _parse_total_contributions(cc),
+            "peak_month": peak_month,
+            "months": months_out,
+        })
+        result = validate_stats(candidate)
+    except ProfileUpdateError as exc:
+        _warn(emit, "contributions and commits", exc)
+        _warn_period_kept(emit, previous, owner, year)
+        return validate_stats(merged)
+    emit(f"INFO commits: refreshed monthly public commits for {owner} {year}")
+    emit(f"INFO contributions: refreshed total_public_contributions for {owner} {year}")
+    return result
+
+
+def fetch_live_stats_with_fallback(
+    previous: Dict[str, Any],
+    *,
+    owner: str = "Qua-Drant",
+    year: int = 2026,
+    as_of_utc: Optional[str] = None,
+    token: Optional[str] = None,
+    timeout: float = 15.0,
+    opener: Optional[Callable[..., Any]] = None,
+    log: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Like fetch_live_stats, but keep the previous snapshot value for every item that cannot be fetched.
+
+    Items are refreshed independently: per-repository stars (REST), public contributions total and
+    public commit months (GraphQL). A failed item keeps its value from ``previous`` and is reported
+    through ``log``; successfully fetched items are still applied.
+
+    When ``year`` or ``owner`` differs from ``previous``, the GraphQL items switch together: the new
+    period is applied only if both commits and contributions are fetched; otherwise year, window,
+    commits and contributions all stay at the previous snapshot. Stars are refreshed either way.
+    """
+    emit = log or (lambda msg: print(msg, file=sys.stderr))
+    validate_stats(previous)
+    merged = json.loads(json.dumps(previous))
+    common_headers = _auth_headers(token)
+    period_changed = year != previous["year"] or owner != previous["owner"]
+
+    try:
+        repo_lookup = _fetch_repo_lookup(owner, common_headers, timeout, opener)
+    except ProfileUpdateError as exc:
+        _warn(emit, "stars (all repositories)", exc)
+    else:
+        previous_repos = {r["name"]: r for r in previous["repositories"]}
+        repositories: List[Dict[str, Any]] = []
+        refreshed = 0
+        for spec in REQUIRED_REPOS:
+            found = repo_lookup.get(spec["name"])
+            try:
+                if found is None:
+                    raise MissingRepositoryError(f"Repository '{spec['name']}' not returned by GitHub API.")
+                repositories.append(_repository_entry(spec, found))
+                refreshed += 1
+            except ProfileUpdateError as exc:
+                _warn(emit, f"stars ({spec['name']})", exc)
+                repositories.append(dict(previous_repos[spec["name"]]))
+        merged["repositories"] = repositories
+        emit(f"INFO stars: refreshed {refreshed}/{len(REQUIRED_REPOS)} repositories")
+
+    try:
+        today_utc, window_start, window_end = _live_window(year, as_of_utc)
+        cc = _fetch_contributions_collection(owner, window_start, window_end, common_headers, timeout, opener)
+    except ProfileUpdateError as exc:
+        _warn(emit, "contributions and commits", exc)
+        if period_changed:
+            _warn_period_kept(emit, previous, owner, year)
+        return validate_stats(merged)
+
+    if period_changed:
+        return _apply_new_period(
+            merged, previous, cc,
+            owner=owner, year=year, window=(today_utc, window_start, window_end), emit=emit,
+        )
+
+    candidate = json.loads(json.dumps(merged))
+    try:
+        months_out, peak_month, total_commits = _parse_commit_months(cc, year)
+    except PrivacyGuardError as exc:
+        # Private data in the collection taints its calendar total as well
+        _warn(emit, "contributions and commits", exc)
+        return validate_stats(merged)
+    except ProfileUpdateError as exc:
+        _warn(emit, "commits", exc)
+    else:
+        candidate.update({
+            "window_start_utc": window_start,
+            "window_end_utc": window_end,
+            "as_of_utc": today_utc,
+            "total_public_commits": total_commits,
+            "peak_month": peak_month,
+            "months": months_out,
+        })
+        emit("INFO commits: refreshed monthly public commits")
+    try:
+        candidate["total_public_contributions"] = _parse_total_contributions(cc)
+        emit("INFO contributions: refreshed total_public_contributions")
+    except ProfileUpdateError as exc:
+        _warn(emit, "contributions", exc)
+    try:
+        merged = validate_stats(candidate)
+    except ProfileUpdateError as exc:
+        _warn(emit, "contributions and commits", exc)
+    return validate_stats(merged)
 
 
 # ---------------------------------------------------------------------------
@@ -1242,6 +1454,7 @@ def update_readme_content(content: str, stats: Dict[str, Any], *, is_zh: bool = 
             peak_commits = m["commits"]
             break
 
+    updated = _replace_anchor(updated, "year", str(year))
     updated = _replace_anchor(updated, "commits:total", f"{total:,}")
     updated = _replace_anchor(updated, "contributions:total", f"{total_contribs:,}")
     updated = _replace_anchor(updated, "commits:as_of", as_of)
@@ -1411,7 +1624,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.live:
-            stats = fetch_live_stats(owner=args.owner, year=args.year, as_of_utc=args.as_of)
+            snapshot = root_dir / "data" / "profile-stats.json"
+            try:
+                previous: Optional[Dict[str, Any]] = load_stats_file(snapshot)
+            except ProfileUpdateError as exc:
+                print(f"WARNING [{exc.code}] previous snapshot unusable, no fallback values: {exc}", file=sys.stderr)
+                previous = None
+            if previous is None:
+                stats = fetch_live_stats(owner=args.owner, year=args.year, as_of_utc=args.as_of)
+            else:
+                stats = fetch_live_stats_with_fallback(
+                    previous, owner=args.owner, year=args.year, as_of_utc=args.as_of
+                )
             changed = sync_profile(root_dir, stats, write_json=True)
         else:
             input_path = args.input if args.input.is_absolute() else (root_dir / args.input)

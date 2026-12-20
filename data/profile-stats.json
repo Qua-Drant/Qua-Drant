@@ -7,8 +7,8 @@
   "metric": "public_commits",
   "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
   "restricted_contributions_count": 0,
-  "total_public_commits": 332,
-  "total_public_contributions": 445,
+  "total_public_commits": 344,
+  "total_public_contributions": 462,
   "peak_month": "DEC",
   "months": [
     {
@@ -83,16 +83,15 @@
     },
     {
       "month": "DEC",
-      "commits": 229,
+      "commits": 241,
       "dominant_lang": "PY",
       "languages": {
-        "PY": 128,
+        "PY": 141,
         "RUST": 39,
         "TS": 28,
         "VUE": 27,
         "C++": 4,
-        "MATLAB": 2,
-        "OTHER": 1
+        "MATLAB": 2
       }
     }
   ],
