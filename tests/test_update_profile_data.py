@@ -94,6 +94,7 @@ def _sample_live_graphql_payload(
     *,
     restricted: int = 0,
     include_private_repo: bool = False,
+    total_contributions: int = 433,
 ) -> Dict[str, Any]:
     entries: List[Dict[str, Any]] = [
         {
@@ -146,6 +147,9 @@ def _sample_live_graphql_payload(
             "user": {
                 "contributionsCollection": {
                     "restrictedContributionsCount": restricted,
+                    "contributionCalendar": {
+                        "totalContributions": total_contributions,
+                    },
                     "commitContributionsByRepository": entries,
                 }
             }
@@ -160,6 +164,11 @@ class TestS2BranchesAndDeterminism(unittest.TestCase):
         self.stats = upd.load_stats_file(ROOT_DIR / "data" / "profile-stats.json")
 
     def test_light_and_dark_commit_city_invariants(self) -> None:
+        year = self.stats["year"]
+        total = self.stats["total_public_commits"]
+        total_contribs = self.stats["total_public_contributions"]
+        as_of = self.stats["as_of_utc"]
+        peak = self.stats["peak_month"]
         for mode in ("light", "dark"):
             svg = upd.render_commit_city_svg(self.stats, mode)
             root = ET.fromstring(svg)
@@ -167,21 +176,22 @@ class TestS2BranchesAndDeterminism(unittest.TestCase):
             self.assertEqual(root.attrib.get("height"), "448")
             self.assertEqual(root.attrib.get("viewBox"), "0 0 960 448")
             self.assertEqual(root.attrib.get("shape-rendering"), "crispEdges")
-            self.assertIn("2026 PUBLIC COMMITS: 321", svg)
-            self.assertIn("2026-12-20 UTC", svg)
-            self.assertIn("★ PEAK (DEC)", svg)
+            self.assertIn(f"{year} PUBLIC COMMITS: {total:,}", svg)
+            self.assertIn(f"{as_of} UTC", svg)
+            self.assertIn(f"★ PEAK ({peak})", svg)
             self.assertIn("prefers-reduced-motion: reduce", svg)
             self.assertNotIn("<script", svg.lower())
             self.assertNotIn("color-mix(", svg)
             self.assertNotIn("cqw", svg)
             self.assertNotIn("cqh", svg)
-            # Ensure 433 total contributions never appears in SVG visible text or aria-label
+            # Ensure total_public_contributions never replaces public commits in SVG visible text or aria-label
             ns = {"svg": "http://www.w3.org/2000/svg"}
             text_blob = " ".join(
                 [root.attrib.get("aria-label", "")]
                 + ["".join(el.itertext()) for el in root.findall(".//svg:text", ns)]
             )
-            self.assertNotIn("433", text_blob)
+            if total_contribs != total:
+                self.assertNotIn(str(total_contribs), text_blob)
             # Only standard xmlns URL allowed inside SVG; zero external http(s) asset links
             for url in upd.re.findall(r"https?://[^\s\"'<>]+", svg):
                 self.assertEqual(url, "http://www.w3.org/2000/svg")
@@ -215,16 +225,94 @@ class TestS2BranchesAndDeterminism(unittest.TestCase):
             self.assertLessEqual(y_val + h_val, 110)
 
     def test_positive_months_linear_height_and_language_colors(self) -> None:
-        # NOV=103 -> round(103/218*60) = 28; DEC=218 -> 60 (peak)
-        self.assertEqual(round(103 / 218 * 60), 28)
-        self.assertEqual(round(218 / 218 * 60), 60)
+        nov_commits = self.stats["months"][10]["commits"]
+        dec_commits = self.stats["months"][11]["commits"]
+        zero_months = sum(1 for m in self.stats["months"] if m["commits"] == 0)
+        self.assertGreater(nov_commits, 0)
+        self.assertGreater(dec_commits, nov_commits)
+        self.assertEqual(round(dec_commits / dec_commits * 60), 60)
         svg_dark = upd.render_commit_city_svg(self.stats, "dark")
-        self.assertIn(">★DEC</text>", svg_dark)
-        self.assertIn(">218</text>", svg_dark)
+        self.assertIn(f">★{self.stats['peak_month']}</text>", svg_dark)
+        self.assertIn(f">{dec_commits}</text>", svg_dark)
         self.assertIn(">NOV</text>", svg_dark)
-        self.assertIn(">103</text>", svg_dark)
-        # 10 zero months present
-        self.assertEqual(svg_dark.count(">0</text>"), 10)
+        self.assertIn(f">{nov_commits}</text>", svg_dark)
+        self.assertEqual(svg_dark.count(">0</text>"), zero_months)
+
+    def test_total_public_contributions_anchor_sync_and_non_target_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before_en = (ws / "README.md").read_text(encoding="utf-8")
+            before_zh = (ws / "README.zh-CN.md").read_text(encoding="utf-8")
+
+            orig_contribs = self.stats["total_public_contributions"]
+            new_contribs = orig_contribs + 27
+            modified = copy.deepcopy(self.stats)
+            modified["total_public_contributions"] = new_contribs
+            upd.sync_profile(ws, modified)
+
+            after_en = (ws / "README.md").read_text(encoding="utf-8")
+            after_zh = (ws / "README.zh-CN.md").read_text(encoding="utf-8")
+
+            old_tok = f"<!-- stats:contributions:total -->{orig_contribs:,}<!-- /stats:contributions:total -->"
+            new_tok = f"<!-- stats:contributions:total -->{new_contribs:,}<!-- /stats:contributions:total -->"
+            self.assertIn(new_tok, after_en)
+            self.assertIn(new_tok, after_zh)
+            # Reverting ONLY the contributions anchor must restore every other byte identically
+            self.assertEqual(after_en.replace(new_tok, old_tok), before_en)
+            self.assertEqual(after_zh.replace(new_tok, old_tok), before_zh)
+            # Commit City SVG must still show public_commits, never total_public_contributions
+            svg_dark = (ws / "assets" / "commit-city-dark.svg").read_text(encoding="utf-8")
+            self.assertIn(f"PUBLIC COMMITS: {self.stats['total_public_commits']:,}", svg_dark)
+            self.assertNotIn(str(new_contribs), svg_dark)
+
+    def test_dynamic_year_in_readme_alt_en_and_zh(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            modified = copy.deepcopy(self.stats)
+            modified["year"] = 2027
+            modified["as_of_utc"] = "2027-06-15"
+            upd.sync_profile(ws, modified)
+
+            en_text = (ws / "README.md").read_text(encoding="utf-8")
+            zh_text = (ws / "README.zh-CN.md").read_text(encoding="utf-8")
+            svg_light = (ws / "assets" / "commit-city-light.svg").read_text(encoding="utf-8")
+            total = modified["total_public_commits"]
+            peak = modified["peak_month"]
+            peak_count = next(m["commits"] for m in modified["months"] if m["month"] == peak)
+
+            self.assertIn(
+                f'alt="2027 PUBLIC COMMITS: {total:,} (as of 2027-06-15 UTC; peak {peak}: {peak_count:,})"',
+                en_text,
+            )
+            self.assertIn(
+                f'alt="2027 PUBLIC COMMITS: {total:,}（统计截至 2027-06-15 UTC；峰值 {peak}：{peak_count:,}）"',
+                zh_text,
+            )
+            self.assertIn(f"2027 PUBLIC COMMITS: {total:,}", svg_light)
+
+    def test_invalid_total_public_contributions_raises_payload_format_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before = _snapshot_bytes(ws)
+            commits = self.stats["total_public_commits"]
+
+            bad_cases: List[Any] = [
+                ("missing", None),
+                ("bool", True),
+                ("string", "445"),
+                ("negative", -1),
+                ("less_than_commits", max(0, commits - 1)),
+            ]
+            for label, bad_val in bad_cases:
+                with self.subTest(case=label):
+                    cand = copy.deepcopy(self.stats)
+                    if label == "missing":
+                        cand.pop("total_public_contributions", None)
+                    else:
+                        cand["total_public_contributions"] = bad_val
+                    with self.assertRaises(upd.PayloadFormatError):
+                        upd.sync_profile(ws, cand, write_json=True)
+                    self.assertEqual(_snapshot_bytes(ws), before)
 
     def test_offline_regeneration_is_byte_deterministic(self) -> None:
         first_light = upd.render_commit_city_svg(self.stats, "light")
@@ -280,6 +368,7 @@ class TestS3ErrorClassificationAndLiveFetch(unittest.TestCase):
         self.assertIn("api.github.com/users/Qua-Drant/repos", seen_urls[0])
         self.assertIn("api.github.com/graphql", seen_urls[1])
         self.assertEqual(live["total_public_commits"], 321)
+        self.assertEqual(live["total_public_contributions"], 433)
         self.assertEqual(live["peak_month"], "DEC")
         self.assertEqual(live["months"][10]["commits"], 103)
         self.assertEqual(live["months"][10]["dominant_lang"], "TS")
@@ -410,8 +499,10 @@ class TestS4IdempotencyAndAtomicRollback(unittest.TestCase):
             before = _snapshot_bytes(ws)
 
             updated = upd.load_stats_file(ws / "data" / "profile-stats.json")
-            updated["months"][10]["commits"] = 110
-            updated["total_public_commits"] = 328
+            orig_total = updated["total_public_commits"]
+            updated["months"][10]["commits"] += 7
+            updated["total_public_commits"] = orig_total + 7
+            updated["total_public_contributions"] += 7
             for repo in updated["repositories"]:
                 if repo["name"] == "Tideline":
                     repo["stars"] = 41
@@ -429,7 +520,7 @@ class TestS4IdempotencyAndAtomicRollback(unittest.TestCase):
             # Retry without simulated failure succeeds cleanly
             changed = upd.sync_profile(ws, updated, write_json=True)
             self.assertGreaterEqual(len(changed), 4)
-            self.assertIn("2026 PUBLIC COMMITS: 328", (ws / "assets" / "commit-city-dark.svg").read_text(encoding="utf-8"))
+            self.assertIn(f"2026 PUBLIC COMMITS: {orig_total + 7:,}", (ws / "assets" / "commit-city-dark.svg").read_text(encoding="utf-8"))
             self.assertIn("<!-- stats:star:Tideline -->★41<!-- /stats:star:Tideline -->", (ws / "README.md").read_text(encoding="utf-8"))
 
     def test_zero_out_and_undo_restores_all_files_byte_for_byte(self) -> None:

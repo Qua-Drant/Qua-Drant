@@ -7,21 +7,94 @@
   "metric": "public_commits",
   "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
   "restricted_contributions_count": 0,
-  "total_public_commits": 321,
+  "total_public_commits": 332,
+  "total_public_contributions": 445,
   "peak_month": "DEC",
   "months": [
-    { "month": "JAN", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "FEB", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "MAR", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "APR", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "MAY", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "JUN", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "JUL", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "AUG", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "SEP", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "OCT", "commits": 0, "dominant_lang": null, "languages": {} },
-    { "month": "NOV", "commits": 103, "dominant_lang": "TS", "languages": { "TS": 42, "RUST": 31, "PY": 30 } },
-    { "month": "DEC", "commits": 218, "dominant_lang": "PY", "languages": { "PY": 125, "RUST": 37, "TS": 27, "VUE": 25, "C++": 3, "MATLAB": 1 } }
+    {
+      "month": "JAN",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "FEB",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "MAR",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "APR",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "MAY",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "JUN",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "JUL",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "AUG",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "SEP",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "OCT",
+      "commits": 0,
+      "dominant_lang": null,
+      "languages": {}
+    },
+    {
+      "month": "NOV",
+      "commits": 103,
+      "dominant_lang": "TS",
+      "languages": {
+        "TS": 42,
+        "RUST": 31,
+        "PY": 30
+      }
+    },
+    {
+      "month": "DEC",
+      "commits": 229,
+      "dominant_lang": "PY",
+      "languages": {
+        "PY": 128,
+        "RUST": 39,
+        "TS": 28,
+        "VUE": 27,
+        "C++": 4,
+        "MATLAB": 2,
+        "OTHER": 1
+      }
+    }
   ],
   "repositories": [
     {

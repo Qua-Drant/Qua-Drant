@@ -201,6 +201,14 @@ def validate_stats(data: Any) -> Dict[str, Any]:
             f"total_public_commits ({declared_total}) != sum(months) ({computed_total})."
         )
 
+    total_contribs = data.get("total_public_contributions")
+    if not isinstance(total_contribs, int) or isinstance(total_contribs, bool) or total_contribs < 0:
+        raise PayloadFormatError("Missing or invalid 'total_public_contributions'.")
+    if total_contribs < declared_total:
+        raise PayloadFormatError(
+            f"total_public_contributions ({total_contribs}) < total_public_commits ({declared_total})."
+        )
+
     declared_peak = data.get("peak_month")
     if max_commits == 0:
         if declared_peak is not None:
@@ -256,6 +264,9 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
   user(login: $login) {
     contributionsCollection(from: $from, to: $to) {
       restrictedContributionsCount
+      contributionCalendar {
+        totalContributions
+      }
       commitContributionsByRepository(maxRepositories: 100) {
         repository {
           name
@@ -432,6 +443,13 @@ def fetch_live_stats(
             f"Refusing live GraphQL data with restrictedContributionsCount={restricted} (> 0)."
         )
 
+    cal = cc.get("contributionCalendar")
+    if not isinstance(cal, dict):
+        raise PayloadFormatError("Missing 'contributionCalendar' in GraphQL response.")
+    total_contribs = cal.get("totalContributions")
+    if not isinstance(total_contribs, int) or isinstance(total_contribs, bool) or total_contribs < 0:
+        raise PayloadFormatError(f"Invalid contributionCalendar.totalContributions: {total_contribs!r}")
+
     by_repo = cc.get("commitContributionsByRepository")
     if not isinstance(by_repo, list):
         raise PayloadFormatError("Missing 'commitContributionsByRepository' list in GraphQL response.")
@@ -500,6 +518,7 @@ def fetch_live_stats(
         "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
         "restricted_contributions_count": 0,
         "total_public_commits": sum(month_totals),
+        "total_public_contributions": total_contribs,
         "peak_month": peak_month,
         "months": months_out,
         "repositories": repositories,
@@ -1212,7 +1231,9 @@ def update_readme_content(content: str, stats: Dict[str, Any], *, is_zh: bool = 
             badge = str(fallback)
         updated = _replace_anchor(updated, f"star:{name}", badge)
 
+    year = stats["year"]
     total = stats["total_public_commits"]
+    total_contribs = stats["total_public_contributions"]
     as_of = stats["as_of_utc"]
     peak = stats["peak_month"] or "NONE"
     peak_commits = 0
@@ -1222,15 +1243,16 @@ def update_readme_content(content: str, stats: Dict[str, Any], *, is_zh: bool = 
             break
 
     updated = _replace_anchor(updated, "commits:total", f"{total:,}")
+    updated = _replace_anchor(updated, "contributions:total", f"{total_contribs:,}")
     updated = _replace_anchor(updated, "commits:as_of", as_of)
     updated = _replace_anchor(updated, "commits:peak", peak)
     updated = _replace_anchor(updated, "commits:peak_count", f"{peak_commits:,}")
 
-    # Update Commit City <img alt="..."> strictly for commit total & date
+    # Update Commit City <img alt="..."> strictly for commit total, year & date
     if is_zh:
-        alt_replacement = f"2026 PUBLIC COMMITS: {total:,}（统计截至 {as_of} UTC；峰值 {peak}：{peak_commits:,}）"
+        alt_replacement = f"{year} PUBLIC COMMITS: {total:,}（统计截至 {as_of} UTC；峰值 {peak}：{peak_commits:,}）"
     else:
-        alt_replacement = f"2026 PUBLIC COMMITS: {total:,} (as of {as_of} UTC; peak {peak}: {peak_commits:,})"
+        alt_replacement = f"{year} PUBLIC COMMITS: {total:,} (as of {as_of} UTC; peak {peak}: {peak_commits:,})"
     updated = re.sub(
         r'(<img src="\./assets/commit-city-light\.svg" alt=")([^"]*)(")',
         lambda m: f"{m.group(1)}{alt_replacement}{m.group(3)}",
