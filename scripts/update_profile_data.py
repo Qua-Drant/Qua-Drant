@@ -129,6 +129,11 @@ class AtomicWriteError(ProfileUpdateError):
     code = "ATOMIC_WRITE_ERROR"
 
 
+class InvalidWindowError(ProfileUpdateError):
+    """Raised when the requested year has not started yet, so no query window exists."""
+    code = "INVALID_WINDOW_ERROR"
+
+
 # ---------------------------------------------------------------------------
 # Validation & normalization
 # ---------------------------------------------------------------------------
@@ -355,8 +360,26 @@ def _auth_headers(token: Optional[str]) -> Dict[str, str]:
     return headers
 
 
-def _live_window(year: int, as_of_utc: Optional[str]) -> Tuple[str, str, str]:
-    today_utc = as_of_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _live_window(
+    year: int,
+    as_of_utc: Optional[str],
+    now_utc: Optional[dt.datetime] = None,
+) -> Tuple[str, str, str]:
+    """Return ``(as_of_utc, window_start_utc, window_end_utc)`` for one calendar year.
+
+    The end date is ``as_of_utc`` (or today in UTC, from ``now_utc`` when given) capped at
+    ``<year>-12-31``, so the window never reaches into the next year. An end date before
+    ``<year>-01-01`` raises InvalidWindowError instead of building an inverted window.
+    """
+    today_utc = as_of_utc or (now_utc or _utc_now()).strftime("%Y-%m-%d")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", today_utc):
+        if today_utc < f"{year}-01-01":
+            raise InvalidWindowError(f"Year {year} has not started as of {today_utc} UTC.")
+        today_utc = min(today_utc, f"{year}-12-31")
     return today_utc, f"{year}-01-01T00:00:00Z", f"{today_utc}T23:59:59Z"
 
 
@@ -577,6 +600,50 @@ def _warn(log: Callable[[str], None], item: str, exc: ProfileUpdateError) -> Non
     log(f"WARNING [{exc.code}] {item}: kept previous value(s); {exc}")
 
 
+def _warn_period_kept(log: Callable[[str], None], previous: Dict[str, Any], owner: str, year: int) -> None:
+    log(
+        f"WARNING period change ({previous['owner']} {previous['year']} -> {owner} {year}): "
+        f"kept the whole previous {previous['year']} snapshot (year, window, commits, contributions); "
+        f"refusing to mix it with partial {year} data"
+    )
+
+
+def _apply_new_period(
+    merged: Dict[str, Any],
+    previous: Dict[str, Any],
+    cc: Dict[str, Any],
+    *,
+    owner: str,
+    year: int,
+    window: Tuple[str, str, str],
+    emit: Callable[[str], None],
+) -> Dict[str, Any]:
+    """Switch to a new owner/year only when every GraphQL item is valid; otherwise keep ``merged`` as is."""
+    today_utc, window_start, window_end = window
+    candidate = json.loads(json.dumps(merged))
+    try:
+        months_out, peak_month, total_commits = _parse_commit_months(cc, year)
+        candidate.update({
+            "owner": owner,
+            "year": year,
+            "window_start_utc": window_start,
+            "window_end_utc": window_end,
+            "as_of_utc": today_utc,
+            "total_public_commits": total_commits,
+            "total_public_contributions": _parse_total_contributions(cc),
+            "peak_month": peak_month,
+            "months": months_out,
+        })
+        result = validate_stats(candidate)
+    except ProfileUpdateError as exc:
+        _warn(emit, "contributions and commits", exc)
+        _warn_period_kept(emit, previous, owner, year)
+        return validate_stats(merged)
+    emit(f"INFO commits: refreshed monthly public commits for {owner} {year}")
+    emit(f"INFO contributions: refreshed total_public_contributions for {owner} {year}")
+    return result
+
+
 def fetch_live_stats_with_fallback(
     previous: Dict[str, Any],
     *,
@@ -593,12 +660,16 @@ def fetch_live_stats_with_fallback(
     Items are refreshed independently: per-repository stars (REST), public contributions total and
     public commit months (GraphQL). A failed item keeps its value from ``previous`` and is reported
     through ``log``; successfully fetched items are still applied.
+
+    When ``year`` or ``owner`` differs from ``previous``, the GraphQL items switch together: the new
+    period is applied only if both commits and contributions are fetched; otherwise year, window,
+    commits and contributions all stay at the previous snapshot. Stars are refreshed either way.
     """
     emit = log or (lambda msg: print(msg, file=sys.stderr))
     validate_stats(previous)
     merged = json.loads(json.dumps(previous))
-    today_utc, window_start, window_end = _live_window(year, as_of_utc)
     common_headers = _auth_headers(token)
+    period_changed = year != previous["year"] or owner != previous["owner"]
 
     try:
         repo_lookup = _fetch_repo_lookup(owner, common_headers, timeout, opener)
@@ -622,10 +693,19 @@ def fetch_live_stats_with_fallback(
         emit(f"INFO stars: refreshed {refreshed}/{len(REQUIRED_REPOS)} repositories")
 
     try:
+        today_utc, window_start, window_end = _live_window(year, as_of_utc)
         cc = _fetch_contributions_collection(owner, window_start, window_end, common_headers, timeout, opener)
     except ProfileUpdateError as exc:
         _warn(emit, "contributions and commits", exc)
+        if period_changed:
+            _warn_period_kept(emit, previous, owner, year)
         return validate_stats(merged)
+
+    if period_changed:
+        return _apply_new_period(
+            merged, previous, cc,
+            owner=owner, year=year, window=(today_utc, window_start, window_end), emit=emit,
+        )
 
     candidate = json.loads(json.dumps(merged))
     try:
@@ -1374,6 +1454,7 @@ def update_readme_content(content: str, stats: Dict[str, Any], *, is_zh: bool = 
             peak_commits = m["commits"]
             break
 
+    updated = _replace_anchor(updated, "year", str(year))
     updated = _replace_anchor(updated, "commits:total", f"{total:,}")
     updated = _replace_anchor(updated, "contributions:total", f"{total_contribs:,}")
     updated = _replace_anchor(updated, "commits:as_of", as_of)
