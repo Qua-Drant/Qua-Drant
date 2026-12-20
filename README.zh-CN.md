@@ -121,13 +121,13 @@
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/icon-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/icon-city-light.svg"><img src="./assets/icon-city-light.svg" alt="年度提交城" width="20" height="20"></picture> 年度提交城</h2>
 
 <div align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 341（统计截至 2026-12-20 UTC；峰值 DEC：238）" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 344（统计截至 2026-12-20 UTC；峰值 DEC：241）" width="100%"></picture>
 </div>
 
 <details>
 <summary>数据口径与展示说明</summary>
 
-- **统计口径**：**<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->341<!-- /stats:commits:total -->**（统计截至 **<!-- stats:commits:as_of -->2026-12-20<!-- /stats:commits:as_of --> UTC**，峰值月份 **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**：<!-- stats:commits:peak_count -->238<!-- /stats:commits:peak_count --> 次）。数据严格取自 GitHub GraphQL 公开仓提交贡献（`contributionsCollection.commitContributionsByRepository`，`isPrivate == false` 且 `restrictedContributionsCount == 0`），仅绘制 <!-- stats:commits:total -->341<!-- /stats:commits:total --> 次公开提交，不混用 **<!-- stats:contributions:total -->457<!-- /stats:contributions:total --> 次公开综合贡献**（public contributions，含 PR、Issue 与建仓）。
+- **统计口径**：**<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->344<!-- /stats:commits:total -->**（统计截至 **<!-- stats:commits:as_of -->2026-12-20<!-- /stats:commits:as_of --> UTC**，峰值月份 **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**：<!-- stats:commits:peak_count -->241<!-- /stats:commits:peak_count --> 次）。数据严格取自 GitHub GraphQL 公开仓提交贡献（`contributionsCollection.commitContributionsByRepository`，`isPrivate == false` 且 `restrictedContributionsCount == 0`），仅绘制 <!-- stats:commits:total -->344<!-- /stats:commits:total --> 次公开提交，不混用 **<!-- stats:contributions:total -->462<!-- /stats:contributions:total --> 次公开综合贡献**（public contributions，含 PR、Issue 与建仓）。
 - **可复现更新命令**：
   - 离线确定性重生成：`python scripts/update_profile_data.py --input data/profile-stats.json`
   - 实时拉取公开数据：`python scripts/update_profile_data.py --live`
