@@ -7,12 +7,32 @@
 <details>
 <summary><strong>City Directory</strong></summary>
 
-| Section | Highlights |
-| :--- | :--- |
-| **FLAGSHIPS** | Tideline Workbench &amp; VoxAero 3D Twin |
-| **3D RESEARCH** | GAMOF, LiDAR PCTools &amp; P2Txt |
-| **SYSTEMS &amp; CRAFT** | gpool, Strandline &amp; Tuneprint |
-| **AFTER HOURS** | Desk Lamp &amp; Annual Commit City |
+<table>
+  <thead>
+    <tr>
+      <th width="560" align="left">Section</th>
+      <th width="1440" align="left">Highlights</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left"><strong>FLAGSHIPS</strong></td>
+      <td align="left">Tideline Workbench &amp; VoxAero 3D Twin</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>3D RESEARCH</strong></td>
+      <td align="left">GAMOF, LiDAR PCTools &amp; P2Txt</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>SYSTEMS &amp; CRAFT</strong></td>
+      <td align="left">gpool, Strandline &amp; Tuneprint</td>
+    </tr>
+    <tr>
+      <td align="left"><strong>AFTER HOURS</strong></td>
+      <td align="left">Desk Lamp &amp; Annual Commit City</td>
+    </tr>
+  </tbody>
+</table>
 
 </details>
 
@@ -66,29 +86,29 @@
 <table align="center">
   <tbody>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>
-      <td valign="middle">C++/PCL LiDAR filtering &amp; single-tree segmentation</td>
-      <td align="right" valign="middle"><code>C++ · <!-- stats:star:2025_LiDAR_PCTools -->★3<!-- /stats:star:2025_LiDAR_PCTools --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>
+      <td width="1160" valign="middle">C++/PCL LiDAR filtering &amp; single-tree segmentation</td>
+      <td width="400" align="right" valign="middle"><code>C++ · <!-- stats:star:2025_LiDAR_PCTools -->★3<!-- /stats:star:2025_LiDAR_PCTools --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-p2txt-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-p2txt-light.svg"><img src="./assets/tool-p2txt-light.svg" alt="P2Txt" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/P2Txt">P2Txt</a></strong></td>
-      <td valign="middle">Multi-view point cloud projection &amp; VLM captioning</td>
-      <td align="right" valign="middle"><code>Python · <!-- stats:star:P2Txt -->3D<!-- /stats:star:P2Txt --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-p2txt-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-p2txt-light.svg"><img src="./assets/tool-p2txt-light.svg" alt="P2Txt" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/P2Txt">P2Txt</a></strong></td>
+      <td width="1160" valign="middle">Multi-view point cloud projection &amp; VLM captioning</td>
+      <td width="400" align="right" valign="middle"><code>Python · <!-- stats:star:P2Txt -->3D<!-- /stats:star:P2Txt --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-gpool-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-gpool-light.svg"><img src="./assets/tool-gpool-light.svg" alt="gpool" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/gpool">gpool</a></strong></td>
-      <td valign="middle">Local multi-account streaming LLM gateway pool</td>
-      <td align="right" valign="middle"><code>Python · <!-- stats:star:gpool -->★4<!-- /stats:star:gpool --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-gpool-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-gpool-light.svg"><img src="./assets/tool-gpool-light.svg" alt="gpool" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/gpool">gpool</a></strong></td>
+      <td width="1160" valign="middle">Local multi-account streaming LLM gateway pool</td>
+      <td width="400" align="right" valign="middle"><code>Python · <!-- stats:star:gpool -->★4<!-- /stats:star:gpool --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-strandline-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-strandline-light.svg"><img src="./assets/tool-strandline-light.svg" alt="Strandline" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/strandline">Strandline</a></strong></td>
-      <td valign="middle">Safety-first Tauri + Rust disk map &amp; organizer</td>
-      <td align="right" valign="middle"><code>Rust · <!-- stats:star:strandline -->★2<!-- /stats:star:strandline --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-strandline-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-strandline-light.svg"><img src="./assets/tool-strandline-light.svg" alt="Strandline" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/strandline">Strandline</a></strong></td>
+      <td width="1160" valign="middle">Safety-first Tauri + Rust disk map &amp; organizer</td>
+      <td width="400" align="right" valign="middle"><code>Rust · <!-- stats:star:strandline -->★2<!-- /stats:star:strandline --></code></td>
     </tr>
     <tr>
-      <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-tuneprint-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-tuneprint-light.svg"><img src="./assets/tool-tuneprint-light.svg" alt="Tuneprint" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/Tuneprint">Tuneprint</a></strong></td>
-      <td valign="middle">AI music critic &amp; shareable soundwave card deck</td>
-      <td align="right" valign="middle"><code>Vue · <!-- stats:star:Tuneprint -->AI<!-- /stats:star:Tuneprint --></code></td>
+      <td width="440" valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-tuneprint-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-tuneprint-light.svg"><img src="./assets/tool-tuneprint-light.svg" alt="Tuneprint" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/Tuneprint">Tuneprint</a></strong></td>
+      <td width="1160" valign="middle">AI music critic &amp; shareable soundwave card deck</td>
+      <td width="400" align="right" valign="middle"><code>Vue · <!-- stats:star:Tuneprint -->AI<!-- /stats:star:Tuneprint --></code></td>
     </tr>
   </tbody>
 </table>

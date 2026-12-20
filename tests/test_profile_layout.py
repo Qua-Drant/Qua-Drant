@@ -14,6 +14,9 @@ ASSETS = ROOT_DIR / "assets"
 SVG_NS = "{http://www.w3.org/2000/svg}"
 GITHUB_LIGHT_BG = "#ffffff"
 GITHUB_DARK_BG = "#0d1117"
+# Widest README column GitHub renders (repository, file and profile pages) is under 900 px.
+# Column widths summing past it make each table fill the column like the full-width cards.
+WIDEST_README_COLUMN_PX = 900
 
 READMES = {
     "README.md": {"badge_lang": "zh", "target": "README.zh-CN.md", "alt": "中文版", "toc": "City Directory"},
@@ -81,12 +84,44 @@ class LanguageBadgeSvgTests(unittest.TestCase):
                 without_ns = text.replace('xmlns="http://www.w3.org/2000/svg"', "", 1)
                 self.assertNotRegex(without_ns, r"(?i)https?:|//[a-z]|href|url\(|@import|<script|<image|<foreignObject")
 
+    def test_badges_carry_no_active_or_embedded_content(self) -> None:
+        for path in self.badge_paths():
+            with self.subTest(badge=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"(?i)\son[a-z]+\s*=")
+                self.assertNotRegex(text, r"(?i)data:")
+                self.assertNotRegex(text, r"(?i)javascript:")
+                self.assertNotRegex(text, r"(?i)<metadata|<foreignObject")
+                root = ET.fromstring(path.read_bytes())
+                for element in root.iter():
+                    for attribute in element.attrib:
+                        self.assertFalse(attribute.lower().startswith("on"), (element.tag, attribute))
+
     def test_badge_text_and_edge_contrast(self) -> None:
         for path in self.badge_paths():
             with self.subTest(badge=path.name):
                 root = ET.fromstring(path.read_bytes())
-                rects = root.findall(f"{SVG_NS}rect")
-                edge, paper, segment, globe = (rects[i].get("fill") for i in (0, 4, 5, 6))
+                height = int(root.get("height"))
+                rects = [
+                    {k: int(r.get(k)) for k in ("x", "y", "width", "height")} | {"fill": r.get("fill")}
+                    for r in root.findall(f"{SVG_NS}rect")
+                ]
+                # Roles by geometry: the side edges are 1 px wide and span the inner height;
+                # the paper is the largest inner fill; the icon segment is the other inner fill;
+                # the globe is drawn as 1 px high runs inside the segment.
+                inner = sorted((r for r in rects if r["height"] == height - 2 and r["width"] > 1),
+                               key=lambda r: r["width"], reverse=True)
+                self.assertEqual(len(inner), 2)
+                paper, segment = inner
+                edges = {r["fill"] for r in rects if r["width"] == 1 and r["height"] == height - 2}
+                globe = {
+                    r["fill"] for r in rects
+                    if r["height"] == 1 and 0 < r["y"] < height - 1
+                    and segment["x"] <= r["x"] and r["x"] + r["width"] <= segment["x"] + segment["width"]
+                }
+                self.assertEqual(len(edges), 1)
+                self.assertEqual(len(globe), 1)
+                edge, paper, segment, globe = edges.pop(), paper["fill"], segment["fill"], globe.pop()
                 ink = root.find(f"{SVG_NS}text").get("fill")
                 page_bg = GITHUB_DARK_BG if path.stem.endswith("dark") else GITHUB_LIGHT_BG
                 self.assertGreaterEqual(contrast_ratio(ink, paper), 4.5)
@@ -137,9 +172,49 @@ class ReadmeLayoutTests(unittest.TestCase):
                 block = re.search(r'<div align="center">\n\n<details>\n<summary><strong>(.*?)</strong></summary>\n\n(.*?)\n\n</details>\n\n</div>', text, re.S)
                 self.assertIsNotNone(block)
                 self.assertEqual(block.group(1), cfg["toc"])
-                rows = block.group(2).splitlines()
-                self.assertEqual(rows[1], "| :--- | :--- |")
-                self.assertEqual(len(rows), 6)
+                table = block.group(2)
+                self.assertTrue(table.startswith("<table>") and table.endswith("</table>"))
+                self.assertEqual(len(re.findall(r"<tr>", table)), 5)
+                self.assertEqual(len(re.findall(r'<td align="left">', table)), 8)
+
+    def test_city_directory_fills_the_column_at_thirty_seventy(self) -> None:
+        for name in READMES:
+            with self.subTest(readme=name):
+                text = read(name)
+                block = re.search(r"<details>\n<summary><strong>.*?</summary>\n\n(<table>.*?</table>)", text, re.S)
+                self.assertIsNotNone(block)
+                widths = [int(w) for w in re.findall(r'<th width="(\d+)" align="left">', block.group(1))]
+                self.assertEqual(len(widths), 2)
+                self.assertGreater(sum(widths), WIDEST_README_COLUMN_PX)
+                self.assertAlmostEqual(widths[0] / sum(widths), 0.28, delta=0.02)
+
+    def test_tool_table_columns_fill_the_column(self) -> None:
+        for name in READMES:
+            with self.subTest(readme=name):
+                text = read(name)
+                start = text.index('<table align="center">')
+                table = text[start:text.index("</table>", start)]
+                rows = re.findall(r"<tr>\n(.*?)\n    </tr>", table, re.S)
+                self.assertEqual(len(rows), 5)
+                layouts = set()
+                for row in rows:
+                    widths = tuple(int(w) for w in re.findall(r'<td width="(\d+)"', row))
+                    self.assertEqual(len(widths), 3)
+                    self.assertIn('<td width="%d" align="right" valign="middle">' % widths[2], row)
+                    layouts.add(widths)
+                self.assertEqual(len(layouts), 1)
+                widths = layouts.pop()
+                self.assertGreater(sum(widths), WIDEST_README_COLUMN_PX)
+                self.assertGreater(widths[1], widths[0])
+                self.assertGreater(widths[1], widths[2])
+
+    def test_card_tables_keep_their_percentage_columns(self) -> None:
+        for name in READMES:
+            with self.subTest(readme=name):
+                text = read(name)
+                self.assertEqual(text.count('<td width="60%" valign="middle">'), 1)
+                self.assertEqual(text.count('<td width="40%" valign="middle">'), 1)
+                self.assertEqual(text.count('<td width="50%" valign="top">'), 2)
 
     def test_tool_table_is_centered(self) -> None:
         for name in READMES:
