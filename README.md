@@ -1,14 +1,14 @@
-<p align="right"><a href="./README.zh-CN.md">中文版</a></p>
-
 <div align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg"><img src="./assets/hero-light.svg" alt="Qua-Drant — 8-bit Matterhorn Alpine Valley" width="100%"></picture>
 </div>
+
+<div align="center">
 
 <details>
 <summary><strong>City Directory</strong></summary>
 
 | Section | Highlights |
-| --- | --- |
+| :--- | :--- |
 | **FLAGSHIPS** | Tideline Workbench &amp; VoxAero 3D Twin |
 | **3D RESEARCH** | GAMOF, LiDAR PCTools &amp; P2Txt |
 | **SYSTEMS &amp; CRAFT** | gpool, Strandline &amp; Tuneprint |
@@ -16,9 +16,11 @@
 
 </details>
 
+</div>
+
 <p align="center">
-  Hi, I'm <strong>Qua-Drant</strong> — researching <strong>3D urban reconstruction &amp; spatial vision</strong>,<br>
-  and building quiet, tactile indie tools.
+  Hi, I'm <strong>Qua-Drant</strong> — researching <strong>3D urban reconstruction, photogrammetry &amp; spatial vision</strong>, focused on multimodal LiDAR/imagery geometry and observation-faithful 3D scene textures.<br>
+  Outside papers, I build quiet, tactile local-first indie tools — from hand-drawn Obsidian workspaces and low-altitude 3D twins to Rust disk utilities and local LLM gateways. <a href="./README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/badge-lang-zh-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/badge-lang-zh-light.svg"><img src="./assets/badge-lang-zh-light.svg" alt="中文版" width="65" height="19" align="absmiddle"></picture></a>
 </p>
 
 <div align="center">
@@ -61,7 +63,7 @@
   </tr>
 </table>
 
-<table>
+<table align="center">
   <tbody>
     <tr>
       <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>

@@ -1,14 +1,14 @@
-<p align="right"><a href="./README.md">English</a></p>
-
 <div align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg"><img src="./assets/hero-light.svg" alt="Qua-Drant — 8-bit 昼夜雪山山谷头图" width="100%"></picture>
 </div>
+
+<div align="center">
 
 <details>
 <summary><strong>城市导览</strong></summary>
 
 | 分区 | 内容概览 |
-| --- | --- |
+| :--- | :--- |
 | **代表作品** | Tideline 航海工作台与 VoxAero 三维孪生 |
 | **三维科研** | GAMOF、LiDAR 点云与 P2Txt 多视图 |
 | **系统与工具** | gpool、Strandline 与 Tuneprint |
@@ -16,9 +16,11 @@
 
 </details>
 
+</div>
+
 <p align="center">
-  你好，我是 <strong>Qua-Drant</strong>——专注<strong>三维城市重建与空间视觉</strong>科研，<br>
-  也打磨安静、顺手的独立工具。
+  你好，我是 <strong>Qua-Drant</strong>——专注<strong>三维城市重建、摄影测量与空间视觉</strong>研究，关注多模态激光点云/影像几何与忠实观测的实景三维纹理。<br>
+  论文之外，也打磨安静、顺手的本地优先独立工具——从手绘风 Obsidian 工作台、低空三维数字孪生，到 Rust 磁盘整理器与本地大模型池。<a href="./README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/badge-lang-en-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/badge-lang-en-light.svg"><img src="./assets/badge-lang-en-light.svg" alt="English" width="75" height="19" align="absmiddle"></picture></a>
 </p>
 
 <div align="center">
@@ -61,7 +63,7 @@
   </tr>
 </table>
 
-<table>
+<table align="center">
   <tbody>
     <tr>
       <td valign="middle"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tool-lidar-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tool-lidar-light.svg"><img src="./assets/tool-lidar-light.svg" alt="2025_LiDAR_PCTools" width="20" height="20"></picture>&nbsp;&nbsp;<strong><a href="https://github.com/Qua-Drant/2025_LiDAR_PCTools">2025_LiDAR_PCTools</a></strong></td>
