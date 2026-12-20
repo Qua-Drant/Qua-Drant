@@ -6,11 +6,13 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import shutil
 import socket
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -545,6 +547,281 @@ class TestS4IdempotencyAndAtomicRollback(unittest.TestCase):
             upd.sync_profile(ws, orig_stats, write_json=True)
             restored = _snapshot_bytes(ws)
             self.assertEqual(restored, baseline)
+
+
+def _raise(exc: Exception) -> Any:
+    def _open(req: Any, timeout: float = 15.0) -> FakeHTTPResponse:
+        raise exc
+    return _open
+
+
+# Failure kinds of one upstream call. The GraphQL error body follows the documented GitHub shape
+# for an integration token lacking access ({"data": null, "errors": [{"type": "FORBIDDEN", ...}]}).
+FAILURE_KINDS: Dict[str, Any] = {
+    "http_401": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))),
+    "http_403": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b""))),
+    "http_502": lambda req: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b""))),
+    "timeout": lambda req: (_ for _ in ()).throw(socket.timeout("timed out")),
+    "url_timeout": lambda req: (_ for _ in ()).throw(urllib.error.URLError(socket.timeout("read timeout"))),
+    "text_html": lambda req: FakeHTTPResponse(200, b"<html>busy</html>", content_type="text/html; charset=utf-8"),
+    "text_plain": lambda req: FakeHTTPResponse(200, b"busy", content_type="text/plain"),
+    "empty_body": lambda req: FakeHTTPResponse(200, b""),
+    "malformed_json": lambda req: FakeHTTPResponse(200, b"{not-json"),
+    "wrong_shape": lambda req: FakeHTTPResponse(200, b'"just a string"'),
+    "graphql_errors": lambda req: FakeHTTPResponse(200, json.dumps({
+        "data": None,
+        "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}],
+    }).encode("utf-8")),
+}
+
+FALLBACK_OWNED_KEYS = ("window_start_utc", "window_end_utc", "as_of_utc", "total_public_commits", "peak_month", "months")
+
+
+def _live_repos_with(**stars: int) -> List[Dict[str, Any]]:
+    payload = _sample_live_repos_payload()
+    for repo in payload:
+        if repo["name"] in stars:
+            repo["stargazers_count"] = stars[repo["name"]]
+    return payload
+
+
+def _routing_opener(rest: Any, graphql: Any, seen: Optional[List[Any]] = None) -> Any:
+    def _open(req: Any, timeout: float = 15.0) -> FakeHTTPResponse:
+        if seen is not None:
+            seen.append(req)
+        if "/graphql" in req.full_url:
+            return graphql(req)
+        if "/repos" in req.full_url:
+            return rest(req)
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+    return _open
+
+
+def _ok_json(payload: Any) -> Any:
+    return lambda req: FakeHTTPResponse(200, json.dumps(payload).encode("utf-8"))
+
+
+class TestLiveFallbackKeepsPreviousValues(unittest.TestCase):
+    """--live degradation: each item that cannot be fetched keeps its previous snapshot value."""
+
+    def setUp(self) -> None:
+        self.previous = upd.load_stats_file(ROOT_DIR / "data" / "profile-stats.json")
+        self.previous_frozen = json.dumps(self.previous, sort_keys=True)
+        self.logs: List[str] = []
+
+    def _run(self, opener: Any) -> Dict[str, Any]:
+        result = upd.fetch_live_stats_with_fallback(
+            self.previous, as_of_utc="2026-12-21", token="dummy-test-token", opener=opener, log=self.logs.append
+        )
+        # The previous snapshot object is never mutated
+        self.assertEqual(json.dumps(self.previous, sort_keys=True), self.previous_frozen)
+        return result
+
+    def _stars(self, stats: Dict[str, Any]) -> Dict[str, int]:
+        return {r["name"]: r["stars"] for r in stats["repositories"]}
+
+    def test_token_read_from_github_token_then_gh_token_and_never_logged(self) -> None:
+        cases = [
+            ({"GITHUB_TOKEN": "ghs_env_primary", "GH_TOKEN": "gho_env_secondary"}, "Bearer ghs_env_primary"),
+            ({"GH_TOKEN": "gho_env_secondary"}, "Bearer gho_env_secondary"),
+            ({}, None),
+        ]
+        for env, expected in cases:
+            with self.subTest(env=sorted(env)):
+                seen: List[Any] = []
+                clean = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+                clean.update(env)
+                with unittest.mock.patch.dict(os.environ, clean, clear=True):
+                    self.logs.clear()
+                    upd.fetch_live_stats_with_fallback(
+                        self.previous,
+                        as_of_utc="2026-12-21",
+                        opener=_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(_sample_live_graphql_payload()), seen),
+                        log=self.logs.append,
+                    )
+                self.assertEqual(len(seen), 2)
+                for req in seen:
+                    self.assertEqual(req.get_header("Authorization"), expected)
+                for secret in env.values():
+                    self.assertFalse(any(secret in line for line in self.logs))
+
+    def test_all_items_refreshed_when_every_call_succeeds(self) -> None:
+        opener = _routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_sample_live_graphql_payload()))
+        result = self._run(opener)
+        strict = upd.fetch_live_stats(
+            as_of_utc="2026-12-21",
+            token="dummy-test-token",
+            opener=_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(_sample_live_graphql_payload())),
+        )
+        self.assertEqual(result, strict)
+        self.assertFalse(any(line.startswith("WARNING") for line in self.logs))
+
+    def test_rest_failure_keeps_all_stars_and_still_refreshes_graphql_items(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                self.logs.clear()
+                result = self._run(_routing_opener(failing, _ok_json(_sample_live_graphql_payload())))
+                self.assertEqual(result["repositories"], self.previous["repositories"])
+                self.assertEqual(result["total_public_commits"], 321)
+                self.assertEqual(result["total_public_contributions"], 433)
+                self.assertEqual(result["as_of_utc"], "2026-12-21")
+                self.assertTrue(any("WARNING" in line and "stars (all repositories)" in line for line in self.logs))
+
+    def test_graphql_failure_keeps_commits_and_contributions_and_still_refreshes_stars(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                self.logs.clear()
+                result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), failing))
+                for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+                    self.assertEqual(result[key], self.previous[key], key)
+                self.assertEqual(self._stars(result)["Tideline"], 45)
+                expected_stars = self._stars(self.previous)
+                expected_stars["Tideline"] = 45
+                self.assertEqual(self._stars(result), expected_stars)
+                self.assertTrue(any("WARNING" in line and "contributions and commits" in line for line in self.logs))
+
+    def test_both_calls_failing_returns_previous_snapshot_unchanged(self) -> None:
+        for kind, failing in FAILURE_KINDS.items():
+            with self.subTest(kind=kind):
+                result = self._run(_routing_opener(failing, failing))
+                self.assertEqual(json.dumps(result, sort_keys=True), self.previous_frozen)
+
+    def test_single_repository_missing_or_invalid_keeps_only_that_star(self) -> None:
+        missing = [r for r in _live_repos_with(Tideline=45) if r["name"] != "gpool"]
+        invalid = _live_repos_with(Tideline=45, gpool=-1)
+        for label, payload in (("missing", missing), ("invalid", invalid)):
+            with self.subTest(case=label):
+                self.logs.clear()
+                result = self._run(_routing_opener(_ok_json(payload), _ok_json(_sample_live_graphql_payload())))
+                stars = self._stars(result)
+                self.assertEqual(stars["gpool"], self._stars(self.previous)["gpool"])
+                self.assertEqual(stars["Tideline"], 45)
+                self.assertEqual([r["name"] for r in result["repositories"]], [s["name"] for s in upd.REQUIRED_REPOS])
+                self.assertTrue(any("stars (gpool)" in line for line in self.logs))
+                self.assertTrue(any("refreshed 7/8" in line for line in self.logs))
+
+    def test_private_repository_in_rest_keeps_all_stars(self) -> None:
+        payload = _live_repos_with(Tideline=45)
+        payload.append({"name": "secret-lab", "private": True, "stargazers_count": 9, "language": "Python"})
+        result = self._run(_routing_opener(_ok_json(payload), _ok_json(_sample_live_graphql_payload())))
+        self.assertEqual(result["repositories"], self.previous["repositories"])
+        self.assertTrue(any("PRIVACY_GUARD_ERROR" in line for line in self.logs))
+
+    def test_restricted_or_private_graphql_data_keeps_commits_and_contributions(self) -> None:
+        for label, gql in (
+            ("restricted", _sample_live_graphql_payload(restricted=4)),
+            ("private_repo", _sample_live_graphql_payload(include_private_repo=True)),
+        ):
+            with self.subTest(case=label):
+                result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+                for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+                    self.assertEqual(result[key], self.previous[key], key)
+
+    def test_contributions_calendar_missing_keeps_only_contributions(self) -> None:
+        gql = _sample_live_graphql_payload(total_contributions=433)
+        del gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        # Live commits (321) stay below the previous contributions total (445), so the merge is consistent
+        result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+        self.assertEqual(result["total_public_contributions"], self.previous["total_public_contributions"])
+        self.assertEqual(result["total_public_commits"], 321)
+        self.assertEqual(result["as_of_utc"], "2026-12-21")
+        self.assertTrue(any("[PAYLOAD_FORMAT_ERROR] contributions:" in line for line in self.logs))
+
+    def test_commit_nodes_malformed_keeps_only_commit_months(self) -> None:
+        gql = _sample_live_graphql_payload(total_contributions=470)
+        gql["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"] = None
+        result = self._run(_routing_opener(_ok_json(_sample_live_repos_payload()), _ok_json(gql)))
+        for key in FALLBACK_OWNED_KEYS:
+            self.assertEqual(result[key], self.previous[key], key)
+        self.assertEqual(result["total_public_contributions"], 470)
+        self.assertTrue(any("[PAYLOAD_FORMAT_ERROR] commits:" in line for line in self.logs))
+
+    def test_inconsistent_partial_merge_keeps_both_graphql_items(self) -> None:
+        # New commits exceed the retained contributions total -> keep both previous values together
+        gql = _sample_live_graphql_payload()
+        del gql["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        gql["data"]["user"]["contributionsCollection"]["commitContributionsByRepository"][0]["contributions"]["nodes"].append(
+            {"occurredAt": "2026-12-19T10:00:00Z", "commitCount": 200}
+        )
+        result = self._run(_routing_opener(_ok_json(_live_repos_with(Tideline=45)), _ok_json(gql)))
+        for key in FALLBACK_OWNED_KEYS + ("total_public_contributions",):
+            self.assertEqual(result[key], self.previous[key], key)
+        self.assertEqual(self._stars(result)["Tideline"], 45)
+
+
+class TestLiveMainEndToEnd(unittest.TestCase):
+    """main(--live) against an isolated workspace copy: exit codes, written bytes, logs, undo."""
+
+    TOKEN = "ghs_unit_test_secret_value"
+
+    def _main(self, ws: Path, opener: Any) -> Any:
+        out, err = io.StringIO(), io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        env["GITHUB_TOKEN"] = self.TOKEN
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(upd.urllib.request, "urlopen", opener), \
+                unittest.mock.patch.object(sys, "stdout", out), \
+                unittest.mock.patch.object(sys, "stderr", err):
+            rc = upd.main(["--live", "--root", str(ws), "--as-of", "2026-12-21"])
+        self.assertNotIn(self.TOKEN, out.getvalue() + err.getvalue())
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_everything_failing_exits_zero_and_leaves_all_files_byte_identical(self) -> None:
+        for kind in ("http_403", "timeout", "text_html", "graphql_errors"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as td:
+                ws = _make_sample_workspace(Path(td))
+                before = _snapshot_bytes(ws)
+                failing = FAILURE_KINDS[kind]
+                rc, out, err = self._main(ws, _routing_opener(failing, failing))
+                self.assertEqual(rc, 0)
+                self.assertIn("updated 0 file(s)", out)
+                self.assertIn("stars (all repositories)", err)
+                self.assertIn("contributions and commits", err)
+                self.assertEqual(_snapshot_bytes(ws), before)
+
+    def test_partial_success_changes_only_target_bytes_and_undo_restores_all_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            before = _snapshot_bytes(ws)
+            rc, out, err = self._main(
+                ws, _routing_opener(_ok_json(_live_repos_with(Tideline=45)), FAILURE_KINDS["http_403"])
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("updated 3 file(s)", out)
+            after = _snapshot_bytes(ws)
+            # Commit City SVGs carry no star data -> untouched
+            self.assertEqual(after["assets/commit-city-light.svg"], before["assets/commit-city-light.svg"])
+            self.assertEqual(after["assets/commit-city-dark.svg"], before["assets/commit-city-dark.svg"])
+            old_tok = "<!-- stats:star:Tideline -->★39<!-- /stats:star:Tideline -->"
+            new_tok = "<!-- stats:star:Tideline -->★45<!-- /stats:star:Tideline -->"
+            for rel in ("README.md", "README.zh-CN.md"):
+                self.assertEqual(after[rel].decode("utf-8").replace(new_tok, old_tok).encode("utf-8"), before[rel])
+            new_json = json.loads(after["data/profile-stats.json"].decode("utf-8"))
+            old_json = json.loads(before["data/profile-stats.json"].decode("utf-8"))
+            for repo in new_json["repositories"]:
+                if repo["name"] == "Tideline":
+                    self.assertEqual(repo["stars"], 45)
+                    repo["stars"] = 39
+            self.assertEqual(new_json, old_json)
+
+            # Undo: restore the previous snapshot and regenerate offline -> every file byte-identical
+            (ws / "data" / "profile-stats.json").write_bytes(before["data/profile-stats.json"])
+            undo_out = io.StringIO()
+            with unittest.mock.patch.object(sys, "stdout", undo_out):
+                self.assertEqual(upd.main(["--input", "data/profile-stats.json", "--root", str(ws)]), 0)
+            self.assertIn("updated 2 file(s)", undo_out.getvalue())
+            self.assertEqual(_snapshot_bytes(ws), before)
+
+    def test_unusable_previous_snapshot_keeps_strict_failure_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = _make_sample_workspace(Path(td))
+            (ws / "data" / "profile-stats.json").write_text("{broken", encoding="utf-8")
+            before = _snapshot_bytes(ws)
+            failing = FAILURE_KINDS["http_403"]
+            rc, out, err = self._main(ws, _routing_opener(failing, failing))
+            self.assertEqual(rc, 1)
+            self.assertIn("ERROR [HTTP_STATUS_ERROR]", err)
+            self.assertEqual(_snapshot_bytes(ws), before)
 
 
 if __name__ == "__main__":
