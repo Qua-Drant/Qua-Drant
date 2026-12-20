@@ -25,12 +25,12 @@ READMES = {
 STATS_KEYS = {
     "README.md": [
         "star:GAMOF", "star:Tideline", "star:VoxAero", "star:2025_LiDAR_PCTools", "star:P2Txt",
-        "star:gpool", "star:strandline", "star:Tuneprint", "commits:total", "commits:as_of",
+        "star:gpool", "star:strandline", "star:Tuneprint", "year", "commits:total", "commits:as_of",
         "commits:peak", "commits:peak_count", "contributions:total",
     ],
     "README.zh-CN.md": [
         "star:GAMOF", "star:Tideline", "star:VoxAero", "star:2025_LiDAR_PCTools", "star:P2Txt",
-        "star:gpool", "star:strandline", "star:Tuneprint", "commits:total", "commits:as_of",
+        "star:gpool", "star:strandline", "star:Tuneprint", "year", "commits:total", "commits:as_of",
         "commits:peak", "commits:peak_count", "commits:total", "contributions:total",
     ],
 }
@@ -91,7 +91,7 @@ class LanguageBadgeSvgTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)\son[a-z]+\s*=")
                 self.assertNotRegex(text, r"(?i)data:")
                 self.assertNotRegex(text, r"(?i)javascript:")
-                self.assertNotRegex(text, r"(?i)<metadata|<foreignObject")
+                self.assertNotRegex(text, r"(?i)<metadata|<foreignObject|<desc")
                 root = ET.fromstring(path.read_bytes())
                 for element in root.iter():
                     for attribute in element.attrib:
