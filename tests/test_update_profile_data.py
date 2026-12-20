@@ -1022,7 +1022,7 @@ class TestYearChangeFallback(unittest.TestCase):
 class TestYearBoundaryEndToEnd(unittest.TestCase):
     """main(--live) and README/SVG year rendering on an isolated workspace copy."""
 
-    TOKEN = "ghs_unit_test_secret_value"
+    TOKEN = TestLiveMainEndToEnd.TOKEN
 
     def _main(self, ws: Path, opener: Any, argv: List[str], instant: dt.datetime) -> Any:
         out, err = io.StringIO(), io.StringIO()
