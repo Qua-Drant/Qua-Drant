@@ -143,13 +143,13 @@
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/icon-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/icon-city-light.svg"><img src="./assets/icon-city-light.svg" alt="Commit City" width="20" height="20"></picture> Commit City</h2>
 
 <div align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 362 (as of 2026-12-24 UTC; peak DEC: 259)" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 368 (as of 2026-12-25 UTC; peak DEC: 265)" width="100%"></picture>
 </div>
 
 <details>
 <summary>Data &amp; Display Notes</summary>
 
-- **Metric**: **<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->362<!-- /stats:commits:total -->** (as of **<!-- stats:commits:as_of -->2026-12-24<!-- /stats:commits:as_of --> UTC**, peak **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**: <!-- stats:commits:peak_count -->259<!-- /stats:commits:peak_count -->). Counted strictly from public repository commit contributions (`contributionsCollection.commitContributionsByRepository` with `isPrivate == false` and `restrictedContributionsCount == 0`); never mixed with **<!-- stats:contributions:total -->492<!-- /stats:contributions:total --> public contributions** (including PRs, issues, and repository creations).
+- **Metric**: **<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->368<!-- /stats:commits:total -->** (as of **<!-- stats:commits:as_of -->2026-12-25<!-- /stats:commits:as_of --> UTC**, peak **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**: <!-- stats:commits:peak_count -->265<!-- /stats:commits:peak_count -->). Counted strictly from public repository commit contributions (`contributionsCollection.commitContributionsByRepository` with `isPrivate == false` and `restrictedContributionsCount == 0`); never mixed with **<!-- stats:contributions:total -->501<!-- /stats:contributions:total --> public contributions** (including PRs, issues, and repository creations).
 - **Reproducible refresh**:
   - Offline deterministic rebuild: `python scripts/update_profile_data.py --input data/profile-stats.json`
   - Live public refresh: `python scripts/update_profile_data.py --live`

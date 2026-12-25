@@ -2,13 +2,13 @@
   "owner": "Qua-Drant",
   "year": 2026,
   "window_start_utc": "2026-01-01T00:00:00Z",
-  "window_end_utc": "2026-12-24T23:59:59Z",
-  "as_of_utc": "2026-12-24",
+  "window_end_utc": "2026-12-25T23:59:59Z",
+  "as_of_utc": "2026-12-25",
   "metric": "public_commits",
   "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
   "restricted_contributions_count": 0,
-  "total_public_commits": 362,
-  "total_public_contributions": 492,
+  "total_public_commits": 368,
+  "total_public_contributions": 501,
   "peak_month": "DEC",
   "months": [
     {
@@ -83,12 +83,12 @@
     },
     {
       "month": "DEC",
-      "commits": 259,
+      "commits": 265,
       "dominant_lang": "PY",
       "languages": {
         "PY": 150,
+        "TS": 42,
         "RUST": 39,
-        "TS": 36,
         "VUE": 27,
         "C++": 4,
         "MATLAB": 3
