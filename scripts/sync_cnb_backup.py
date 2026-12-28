@@ -9,8 +9,9 @@ What it does for each repository in REPOS:
   1. Compares branches and tags on both sides and, when they differ, pushes exactly
      refs/heads/* and refs/tags/* (never refs/pull/*, never `--mirror`, never a deletion).
   2. Copies published GitHub releases that CNB does not have yet, checking the SHA-256 of
-     every attachment. If CNB refuses an `.exe`, the unchanged file is uploaded inside
-     `<name>.exe.zip` and the release notes list both checksums.
+     every attachment. Attachments up to 32 MB stay in memory. If CNB refuses an `.exe`,
+     the unchanged file is uploaded inside `<name>.exe.zip` and the release notes list both
+     checksums.
 
 Safety rules enforced in code:
   * Every CNB URL must be inside the `qua_drant` organization and name a listed repository.
@@ -28,6 +29,7 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -42,7 +44,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import (
+    Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union,
+)
 
 
 GITHUB_OWNER = "Qua-Drant"
@@ -81,6 +85,7 @@ TRANSFER_TIMEOUT = 600
 GIT_TIMEOUT = 1500
 ATTEMPTS = 3
 CHUNK = 1024 * 1024
+MEMORY_LIMIT = 32 * 1024 * 1024
 ZIP_DATE = (1980, 1, 1, 0, 0, 0)
 
 NOTE_START = "<!-- cnb-backup:exe-zip:start -->"
@@ -113,7 +118,9 @@ class HttpStatusError(BackupError):
 
 
 class PermissionMissing(BackupError):
-    """The token is valid for code but has no release permission."""
+    """The token is valid for code but has no release permission (HTTP 403)."""
+
+    status = 403
 
 
 # --------------------------------------------------------------------------- secrets
@@ -165,6 +172,28 @@ def display_url(url: str) -> str:
 # --------------------------------------------------------------------------- guard
 
 
+def fully_unquote(url: str) -> str:
+    for _ in range(6):
+        following = urllib.parse.unquote(url)
+        if following == url:
+            return url
+        url = following
+    raise GuardError("URL is percent-encoded too many times")
+
+
+def checked_forms(url: str) -> Tuple[str, str]:
+    """The URL as given and fully decoded; refuses control characters and relative segments."""
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\]", url):
+        raise GuardError("URL contains whitespace, control characters or a backslash")
+    decoded = fully_unquote(url)
+    if re.search(r"[\x00-\x1f\x7f\\]", decoded):
+        raise GuardError("URL contains encoded control characters or a backslash")
+    # Split at ? and # as well: neither "/..%3f" nor "%3f/.." may hide a relative segment.
+    if {".", ".."} & set(re.split(r"[/?#]", f"{url}/{decoded}")):
+        raise GuardError("URL contains a relative path segment")
+    return url, decoded
+
+
 class Guard:
     """Decides which CNB URLs may ever be contacted. There is no switch to turn it off."""
 
@@ -175,28 +204,16 @@ class Guard:
     def check(self, method: str, url: str) -> None:
         if method not in ALLOWED_METHODS:
             raise GuardError(f"HTTP method {method!r} is not allowed")
-        if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\]", url):
-            raise GuardError("URL contains whitespace, control characters or a backslash")
-        decoded = url
-        for _ in range(5):
-            following = urllib.parse.unquote(decoded)
-            if following == decoded:
-                break
-            decoded = following
-        else:
-            raise GuardError("URL is percent-encoded too many times")
-        for form in (url, decoded):
+        for form in checked_forms(url):
             self._check_form(form)
 
     def _check_form(self, url: str) -> None:
         shown = display_url(url)
         if any(word in url.lower() for word in self.forbidden_words):
             raise GuardError("URL contains a forbidden word")
-        if not self.pattern.match(url) or "\\" in url:
+        if not self.pattern.match(url):
             raise GuardError(f"URL is outside the allowed CNB area: {shown}")
         segments = urllib.parse.urlsplit(url).path.split("/")[1:]
-        if any(segment in (".", "..") for segment in segments):
-            raise GuardError("URL contains a relative path segment")
         if segments[0] != TARGET_ORG:
             return
         scope = segments[1] if len(segments) > 1 else ""
@@ -237,10 +254,20 @@ def open_url(opener: Any, request: urllib.request.Request, timeout: int) -> Iter
         error.close()
         raise HttpStatusError(request.get_method(), request.full_url, error.code, detail) from None
     except (OSError, http.client.HTTPException) as error:
+        if is_blocked_file(error):
+            raise
         reason = getattr(error, "reason", None) or error
         raise TransportError(
             f"{request.get_method()} {display_url(request.full_url)} failed: {type(error).__name__}: {reason}"
         ) from None
+
+
+def is_blocked_file(error: BaseException) -> bool:
+    """A local file was removed or locked by other software (225: Windows virus protection).
+
+    urllib wraps connection problems in URLError, so these types only come from files.
+    """
+    return isinstance(error, (FileNotFoundError, PermissionError)) or getattr(error, "winerror", None) == 225
 
 
 def parse_json(raw: bytes, what: str) -> Any:
@@ -262,6 +289,25 @@ def retry(action: Callable[[], Any]) -> Any:
             if not temporary or attempt == ATTEMPTS:
                 raise
             time.sleep(2 ** attempt)
+
+
+class Attachment(NamedTuple):
+    """A release file, either in memory or on disk."""
+
+    name: str
+    data: Union[bytes, Path]
+
+    def open(self) -> BinaryIO:
+        return io.BytesIO(self.data) if isinstance(self.data, bytes) else self.data.open("rb")
+
+    @property
+    def size(self) -> int:
+        return len(self.data) if isinstance(self.data, bytes) else self.data.stat().st_size
+
+    @property
+    def sha256(self) -> str:
+        with self.open() as stream:
+            return sha256_stream(stream)
 
 
 class CnbClient:
@@ -316,37 +362,45 @@ class CnbClient:
                 return None
             raise
 
-    def upload_asset(self, repo: str, release_id: str, source: Path, *, overwrite: bool) -> None:
+    def upload_asset(self, repo: str, release_id: str, source: Attachment, *, overwrite: bool) -> None:
         """Uploads one attachment: ask for a one-time URL, PUT the file, confirm."""
-        base = f"/{TARGET_ORG}/{repo}/-/releases/{urllib.parse.quote(str(release_id), safe='')}"
-        size = source.stat().st_size
+        releases = f"/{TARGET_ORG}/{repo}/-/releases/"
+        address = f"{releases}{urllib.parse.quote(str(release_id), safe='')}/asset-upload-url"
 
         def send() -> None:
-            form = {"asset_name": source.name, "size": size, "ttl": 0, "overwrite": overwrite}
-            ticket = self.request("POST", f"{base}/asset-upload-url", form)
+            form = {"asset_name": source.name, "size": source.size, "ttl": 0, "overwrite": overwrite}
+            ticket = self.request("POST", address, form)
             upload_url = (ticket or {}).get("upload_url")
             verify_url = (ticket or {}).get("verify_url")
             if not upload_url or not verify_url:
                 raise ResponseError(f"CNB returned no upload address for {source.name}")
             self.guard.check("POST", verify_url)
+            confirm_path = urllib.parse.urlsplit(verify_url).path
+            if not confirm_path.startswith(releases) or "/asset-upload-confirmation/" not in confirm_path:
+                raise GuardError(f"unexpected upload confirmation address: {display_url(verify_url)}")
             self._upload_urls.add(upload_url)
-            self._put_file(upload_url, source, size)
+            self._put_file(upload_url, source)
             self.request("POST", verify_url)
 
         retry(send)
 
-    def _put_file(self, url: str, source: Path, size: int) -> None:
+    def _put_file(self, url: str, source: Attachment) -> None:
         """PUT to a pre-signed address that CNB has just issued; sent without the token."""
         if url not in self._upload_urls:
             raise GuardError("upload address was not issued by CNB")
         self._upload_urls.discard(url)
-        if urllib.parse.urlsplit(url).scheme != "https" or any(w in url.lower() for w in self.guard.forbidden_words):
+        plain = fully_unquote(url).lower()
+        if urllib.parse.urlsplit(url).scheme != "https" or any(word in plain for word in self.guard.forbidden_words):
             raise GuardError("upload address is not acceptable")
         if not self._allow_write:
             raise GuardError("read-only mode refused an upload")
         self.writes += 1
-        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size), "User-Agent": "cnb-backup"}
-        with source.open("rb") as stream:
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(source.size),
+            "User-Agent": "cnb-backup",
+        }
+        with source.open() as stream:
             request = urllib.request.Request(url, data=stream, headers=headers, method="PUT")
             with open_url(self._opener, request, TRANSFER_TIMEOUT) as response:
                 response.read()
@@ -394,26 +448,29 @@ class GitHubReader:
                 return None
             raise
 
-    def download(self, repo: str, asset: Mapping[str, Any], folder: Path) -> Path:
-        """Downloads one attachment and checks its size and SHA-256 against GitHub."""
+    def download(self, repo: str, asset: Mapping[str, Any], folder: Optional[Path]) -> Attachment:
+        """Downloads one attachment to `folder`, or to memory without one, and checks size and SHA-256."""
         name = safe_asset_name(asset["name"])
         url = asset["browser_download_url"]
         if not url.startswith(f"{GITHUB_WEB}/{GITHUB_OWNER}/{repo}/releases/download/"):
             raise GuardError(f"unexpected download address for {name}")
-        target = folder / name
 
-        def fetch() -> None:
+        def fetch() -> Attachment:
             request = urllib.request.Request(url, headers={"User-Agent": "cnb-backup"})
-            with open_url(self._download_opener, request, TRANSFER_TIMEOUT) as response, target.open("wb") as out:
-                shutil.copyfileobj(response, out, CHUNK)
+            with open_url(self._download_opener, request, TRANSFER_TIMEOUT) as response:
+                if folder is None:
+                    return Attachment(name, response.read(asset["size"] + 1))
+                with (folder / name).open("wb") as out:
+                    shutil.copyfileobj(response, out, CHUNK)
+                return Attachment(name, folder / name)
 
-        retry(fetch)
-        if target.stat().st_size != asset["size"]:
+        attachment = retry(fetch)
+        if attachment.size != asset["size"]:
             raise BackupError(f"{name}: downloaded size differs from GitHub")
         expected = github_sha256(asset)
-        if expected and sha256_file(target) != expected:
+        if expected and attachment.sha256 != expected:
             raise BackupError(f"{name}: downloaded SHA-256 differs from GitHub")
-        return target
+        return attachment
 
 
 # --------------------------------------------------------------------------- files
@@ -425,11 +482,10 @@ def safe_asset_name(name: str) -> str:
     return name
 
 
-def sha256_file(path: Path) -> str:
+def sha256_stream(stream: Any) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(CHUNK), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: stream.read(CHUNK), b""):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -438,31 +494,31 @@ def github_sha256(asset: Mapping[str, Any]) -> Optional[str]:
     return value.lower() if algorithm == "sha256" and value else None
 
 
-def wrap_exe(source: Path) -> Path:
+def wrap_exe(source: Attachment) -> Attachment:
     """Stores `source` unchanged in `<name>.zip`; the same input always gives the same bytes."""
-    target = source.with_name(source.name + ".zip")
+    name = source.name + ".zip"
+    in_memory = isinstance(source.data, bytes)
+    target: Any = io.BytesIO() if in_memory else source.data.with_name(name)
     info = zipfile.ZipInfo(source.name, ZIP_DATE)
     info.compress_type = zipfile.ZIP_STORED
     info.create_system = 3
     info.external_attr = 0o100644 << 16
-    info.file_size = source.stat().st_size
-    with zipfile.ZipFile(target, "w") as archive, source.open("rb") as stream:
+    info.file_size = source.size
+    with zipfile.ZipFile(target, "w") as archive, source.open() as stream:
         with archive.open(info, "w") as entry:
             shutil.copyfileobj(stream, entry, CHUNK)
-    if sha256_zip_entry(target, source.name) != sha256_file(source):
-        raise BackupError(f"{target.name}: content differs from the original after packing")
-    return target
+    packed = Attachment(name, target.getvalue() if in_memory else target)
+    if sha256_zip_entry(packed, source.name) != source.sha256:
+        raise BackupError(f"{name}: content differs from the original after packing")
+    return packed
 
 
-def sha256_zip_entry(archive_path: Path, name: str) -> str:
-    digest = hashlib.sha256()
-    with zipfile.ZipFile(archive_path) as archive:
+def sha256_zip_entry(packed: Attachment, name: str) -> str:
+    with packed.open() as stream, zipfile.ZipFile(stream) as archive:
         if archive.namelist() != [name]:
-            raise BackupError(f"{archive_path.name}: unexpected archive content")
+            raise BackupError(f"{packed.name}: unexpected archive content")
         with archive.open(name) as entry:
-            for chunk in iter(lambda: entry.read(CHUNK), b""):
-                digest.update(chunk)
-    return digest.hexdigest()
+            return sha256_stream(entry)
 
 
 @contextlib.contextmanager
@@ -640,13 +696,15 @@ def same_text(left: Optional[str], right: Optional[str]) -> bool:
     return normalize(left) == normalize(right)
 
 
+def checksum_row(item: Mapping[str, str]) -> str:
+    return f"| `{item['exe']}` | `{item['exe_sha256']}` | `{item['zip']}` | `{item['zip_sha256']}` |"
+
+
 def release_body(original: Optional[str], wrapped: Sequence[Mapping[str, str]]) -> str:
     """GitHub release notes, preceded by a checksum table when an .exe had to be wrapped."""
     if not wrapped:
         return original or ""
-    rows = "\n".join(
-        f"| `{item['exe']}` | `{item['exe_sha256']}` | `{item['zip']}` | `{item['zip_sha256']}` |" for item in wrapped
-    )
+    rows = "\n".join(checksum_row(item) for item in wrapped)
     return (
         f"{NOTE_START}\n"
         "> CNB 未接受 `.exe` 附件，下列文件原样装入 ZIP（未压缩、未修改）。`SHA256SUMS.txt` 对应解压后的 `.exe`。\n"
@@ -659,13 +717,20 @@ def release_body(original: Optional[str], wrapped: Sequence[Mapping[str, str]]) 
 
 
 class ReleaseSync:
-    """Copies GitHub releases of one repository to CNB; safe to run again at any time."""
+    """Copies GitHub releases of one repository to CNB; safe to run again at any time.
 
-    def __init__(self, client: CnbClient, github: GitHubReader, repo: str, log: Callable[[str], None]) -> None:
+    Attachments up to `memory_limit` bytes are never written to disk.
+    """
+
+    def __init__(
+        self, client: CnbClient, github: GitHubReader, repo: str, log: Callable[[str], None],
+        *, memory_limit: int = MEMORY_LIMIT,
+    ) -> None:
         self.client = client
         self.github = github
         self.repo = repo
         self.log = log
+        self.memory_limit = memory_limit
         self.base = f"/{TARGET_ORG}/{repo}/-/releases"
 
     def run(self, target_refs: Mapping[str, str]) -> List[Dict[str, Any]]:
@@ -694,31 +759,33 @@ class ReleaseSync:
                 created = True
                 current = self._find(tag)
         except HttpStatusError as error:
-            if error.status in (401, 403) and not created:
+            if error.status == 403 and not created:
                 raise PermissionMissing(f"{self.repo} {tag}: {error}") from None
-            raise
+            raise  # 401 means the token itself is invalid and must fail the run
         if not current or not current.get("id"):
             raise ResponseError(f"{self.repo} {tag}: CNB did not return the release")
 
         existing = {asset.get("name"): asset for asset in current.get("assets") or []}
         assets = [asset for asset in release.get("assets") or [] if asset.get("state", "uploaded") == "uploaded"]
         # Attachments that are already in place are skipped; None means "upload it".
-        placed = {asset["name"]: self._placed(asset, existing) for asset in assets}
+        placed = {asset["name"]: self._placed(asset, existing, current.get("body") or "") for asset in assets}
         for asset in assets:
             if placed[asset["name"]] is None:
                 try:
                     placed[asset["name"]] = self._copy(asset, str(current["id"]), existing)
-                except FileNotFoundError:
+                except OSError as error:
+                    if not is_blocked_file(error):
+                        raise
                     raise BackupError(
-                        f"{self.repo} {tag}: {asset['name']} disappeared after the download, "
-                        "security software on this machine may have removed it"
+                        f"{self.repo} {tag}: the local copy of {asset['name']} was removed or locked, "
+                        f"possibly by security software ({type(error).__name__})"
                     ) from None
 
         wrapped = [item for item in placed.values() if item and "zip" in item]
         final = self._find(tag) or {}
         body = release_body(release.get("body"), wrapped)
         if not same_text(final.get("body"), body) or not same_text(final.get("name"), fields["name"]):
-            self.client.request("PATCH", f"{self.base}/{final.get('id')}", {"body": body, **fields})
+            self.client.request("PATCH", f"{self.base}/{current['id']}", {"body": body, **fields})
             final = self._find(tag) or {}
         self._verify(tag, final, body, assets, placed)
         self.log(f"  release {tag}: {'created' if created else 'checked'}, {len(assets)} attachment(s)")
@@ -731,24 +798,30 @@ class ReleaseSync:
         }
 
     @staticmethod
-    def _placed(asset: Mapping[str, Any], existing: Mapping[str, Any]) -> Optional[Dict[str, str]]:
+    def _placed(asset: Mapping[str, Any], existing: Mapping[str, Any], body: str) -> Optional[Dict[str, str]]:
         digest = github_sha256(asset)
         direct = existing.get(asset["name"])
         if direct and direct.get("size") == asset["size"] and digest and cnb_sha256(direct) == digest:
             return {"name": asset["name"], "sha256": digest}
         packed = existing.get(asset["name"] + ".zip")
         if asset["name"].lower().endswith(".exe") and packed and digest and cnb_sha256(packed):
-            if packed.get("size") == stored_zip_size(asset["name"], asset["size"]):
-                return {
-                    "exe": asset["name"], "exe_sha256": digest,
-                    "zip": asset["name"] + ".zip", "zip_sha256": cnb_sha256(packed) or "",
-                }
+            item = {
+                "exe": asset["name"], "exe_sha256": digest,
+                "zip": asset["name"] + ".zip", "zip_sha256": cnb_sha256(packed) or "",
+            }
+            # The size alone proves nothing: a rebuilt .exe often has the same length. The row is
+            # written only after both files were hashed here, so it ties this .exe to this archive.
+            if checksum_row(item) in body.splitlines() and packed.get("size") == stored_zip_size(
+                asset["name"], asset["size"]
+            ):
+                return item
         return None
 
     def _copy(self, asset: Mapping[str, Any], release_id: str, existing: Mapping[str, Any]) -> Dict[str, str]:
-        with temporary_folder() as folder:
+        in_memory = asset["size"] <= self.memory_limit
+        with contextlib.nullcontext() if in_memory else temporary_folder() as folder:
             source = self.github.download(self.repo, asset, folder)
-            digest = sha256_file(source)
+            digest = source.sha256
             if cnb_sha256(existing.get(source.name) or {}) == digest:
                 return {"name": source.name, "sha256": digest}
             try:
@@ -763,7 +836,7 @@ class ReleaseSync:
             self.client.upload_asset(self.repo, release_id, archive, overwrite=archive.name in existing)
             return {
                 "exe": source.name, "exe_sha256": digest,
-                "zip": archive.name, "zip_sha256": sha256_file(archive), "refusal": refusal,
+                "zip": archive.name, "zip_sha256": archive.sha256, "refusal": refusal,
             }
 
     def _verify(

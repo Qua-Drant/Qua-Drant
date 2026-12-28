@@ -59,7 +59,7 @@ class FakeCnb:
         self.tickets = {}
         self.refuse_exe = None  # (stage, status)
         self.fail = {}  # (method, url) -> status
-        self.verify_host = API
+        self.confirm_base = f"{API}/strandline/-/releases/700/asset-upload-confirmation"
         self.github_releases = []
         self.files = {}
 
@@ -111,8 +111,8 @@ class FakeCnb:
             self.maybe_refuse("ticket", data["asset_name"], url)
             key = f"t{len(self.tickets)}"
             self.tickets[key] = {"name": data["asset_name"]}
-            confirm = f"{self.verify_host}/strandline/-/releases/{path[0]}/asset-upload-confirmation/{key}/x"
-            return self.reply({"upload_url": f"https://storage.example.test/{key}", "verify_url": confirm})
+            return self.reply({"upload_url": f"https://storage.example.test/{key}",
+                               "verify_url": f"{self.confirm_base}/{key}/x"})
         ticket = self.tickets[path[2]]
         self.maybe_refuse("confirm", ticket["name"], url)
         release["assets"] = [a for a in release["assets"] if a["name"] != ticket["name"]]
@@ -142,9 +142,9 @@ class CnbCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def run_releases(self, *tags: str) -> list:
+    def run_releases(self, *tags: str, **options: int) -> list:
         refs = {f"refs/tags/{tag}": "x" for tag in tags or ("v1",)}
-        return sync.ReleaseSync(self.client, self.github, "strandline", lambda _: None).run(refs)
+        return sync.ReleaseSync(self.client, self.github, "strandline", lambda _: None, **options).run(refs)
 
 
 class GuardTests(CnbCase):
@@ -167,6 +167,8 @@ class GuardTests(CnbCase):
             ("GET", f"{API}/gpool\\x"), ("GET", "http://api.cnb.cool/qua_drant/gpool"),
             ("GET", "https://cnb.cool.example.test/qua_drant/gpool"),
             ("GET", "https://cnb.cool@example.test/qua_drant/gpool"),
+            ("GET", f"{API}/gpool/-/releases/tags/v1%3f%2f..%2f..%2fother"), ("GET", f"{API}/gpool/x?a=/../../other"),
+            ("GET", f"{API}/gpool/%0a"), ("GET", f"{API}/gpool/%5c..%5cother"), ("GET", f"{API}/gpool/%2525252525252e"),
         ):
             with self.subTest(method=method, url=url), self.assertRaises(sync.GuardError):
                 self.client.request(method, url)
@@ -357,16 +359,46 @@ class ReleaseTests(CnbCase):
                     self.run_releases()
                 self.assertEqual(self.cnb.releases["v1"]["assets"], [])
 
-    def test_missing_release_permission_is_distinguished(self) -> None:
+    def test_missing_release_permission_is_distinguished_from_an_invalid_token(self) -> None:
         self.cnb.add_github_release("v1", {})
         for method, url in (("GET", f"{API}/strandline/-/releases/tags/v1"), ("POST", f"{API}/strandline/-/releases")):
-            for status in (401, 403):
+            for status, error in (
+                (403, sync.PermissionMissing), (401, sync.HttpStatusError), (500, sync.HttpStatusError),
+            ):
                 self.cnb.fail = {(method, url): status}
-                with self.subTest(method=method, status=status), self.assertRaises(sync.PermissionMissing):
+                with self.subTest(method=method, status=status), self.assertRaises(error) as caught:
                     self.run_releases()
-        self.cnb.fail = {("GET", f"{API}/strandline/-/releases/tags/v1"): 500}
-        with self.assertRaises(sync.HttpStatusError):
-            self.run_releases()
+                self.assertEqual(caught.exception.status, status)
+
+    def test_rebuilt_exe_of_the_same_size_is_uploaded_again(self) -> None:
+        self.cnb.refuse_exe = ("put", 403)
+        self.cnb.add_github_release("v1", {"App.exe": self.exe})
+        self.run_releases()
+        rebuilt = self.exe[:-1] + b"?"
+        self.cnb.github_releases.clear()
+        self.cnb.add_github_release("v1", {"App.exe": rebuilt})
+        self.run_releases()
+        release = self.cnb.releases["v1"]
+        packed = release["assets"][0]["content"]
+        with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+            self.assertEqual(archive.read("App.exe"), rebuilt)
+        self.assertIn(f"| `App.exe` | `{sha(rebuilt)}` | `App.exe.zip` | `{sha(packed)}` |", release["body"])
+        self.assertNotIn(sha(self.exe), release["body"])
+
+    def test_only_large_attachments_use_the_disk(self) -> None:
+        self.cnb.refuse_exe = ("put", 403)
+        self.cnb.add_github_release("v1", {"App.exe": self.exe, "big.bin": b"b" * 9000})
+        self.assertEqual(sync.MEMORY_LIMIT, 32 * 1024 * 1024)
+        contents = []
+        for limit, folders in ((sync.MEMORY_LIMIT, 0), (len(self.exe), 1), (0, 2)):
+            self.cnb.releases.clear()
+            with self.subTest(limit=limit), mock.patch.object(
+                    sync, "temporary_folder", side_effect=sync.temporary_folder) as folder:
+                self.run_releases(memory_limit=limit)
+                self.assertEqual(folder.call_count, folders)
+            contents.append({a["name"]: a["content"] for a in self.cnb.releases["v1"]["assets"]})
+        self.assertEqual(contents[0], contents[1])
+        self.assertEqual(contents[0], contents[2])
 
     def test_drafts_are_skipped_and_missing_tags_are_an_error(self) -> None:
         self.cnb.add_github_release("v1", {}, draft=True)
@@ -387,26 +419,30 @@ class ReleaseTests(CnbCase):
         self.cnb.add_github_release("v1", {"App.exe": self.exe})
         real_download, folders = self.github.download, []
 
-        def download(repo: str, asset: dict, folder: Path) -> Path:
-            path = real_download(repo, asset, folder)
-            path.unlink()
+        def download(repo: str, asset: dict, folder: Path) -> sync.Attachment:
+            attachment = real_download(repo, asset, folder)
+            attachment.data.unlink()
             folders.append(folder)
-            return path
+            return attachment
 
         with mock.patch.object(self.github, "download", download):
-            with self.assertRaisesRegex(sync.BackupError, "disappeared after the download"):
-                self.run_releases()
+            with self.assertRaisesRegex(sync.BackupError, "removed or locked"):
+                self.run_releases(memory_limit=0)
         self.assertFalse(folders[0].exists())
         self.assertEqual(self.cnb.tickets, {})
         self.run_releases()  # a later run completes the release
         self.assertEqual([a["name"] for a in self.cnb.releases["v1"]["assets"]], ["App.exe"])
 
     def test_confirm_address_outside_the_organization_is_refused(self) -> None:
-        self.cnb.verify_host = "https://api.cnb.cool/other"
         self.cnb.add_github_release("v1", {"a.txt": b"x"})
-        with self.assertRaises(sync.GuardError):
-            self.run_releases()
-        self.assertFalse([call for call in self.cnb.calls if "storage" in call[1] or "/other/" in call[1]])
+        for base in ("https://api.cnb.cool/other/strandline/-/releases/700/asset-upload-confirmation",
+                     f"{API}/gpool/-/releases/700/asset-upload-confirmation", f"{API}/strandline/-/releases/700"):
+            with self.subTest(base=base):
+                self.cnb.calls.clear()
+                self.cnb.confirm_base = base
+                with self.assertRaises(sync.GuardError):
+                    self.run_releases()
+                self.assertTrue(self.cnb.calls[-1][1].endswith("/asset-upload-url"))
 
     def test_download_redirects_stay_on_github(self) -> None:
         handler = sync._GitHubDownloadRedirect()
@@ -447,6 +483,13 @@ class RunTests(CnbCase):
         code, output = self.run_all(lambda *_: self.result)
         self.assertEqual(code, 0)
         self.assertEqual(output.count("::warning::releases skipped"), 2)
+
+    def test_invalid_token_turns_the_run_red(self) -> None:
+        self.cnb.add_github_release("v1", {})
+        self.cnb.fail = {("GET", "https://api.cnb.cool/qua_drant/strandline/-/releases/tags/v1"): 401}
+        code, output = self.run_all(lambda *_: self.result)
+        self.assertEqual(code, 1)
+        self.assertIn("::error::strandline: HttpStatusError: HTTP 401", output)
 
 
 class WorkflowTests(unittest.TestCase):
