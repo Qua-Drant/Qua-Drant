@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Offline tests for scripts/sync_cnb_backup.py and its workflow.
+
+The real git client talks to a local folder standing in for GitHub and to a local HTTP server
+standing in for CNB (git's own http-backend behind a token check). Nothing leaves the machine.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import http.server
+import importlib.util
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest import mock
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = ROOT_DIR / "scripts" / "sync_cnb_backup.py"
+WORKFLOW_PATH = ROOT_DIR / ".github" / "workflows" / "sync-cnb-backup.yml"
+SPEC = importlib.util.spec_from_file_location("sync_cnb_backup", SCRIPT_PATH)
+sync = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = sync
+SPEC.loader.exec_module(sync)
+
+TOKEN = "tEsT+token/0123456789=abcdef"
+SECRET_FORMS = (TOKEN, sync.basic_credential(TOKEN), base64.b64encode(TOKEN.encode()).decode(),
+                urllib.parse.quote(TOKEN, safe=""))
+GITHUB = "https://github.com/Qua-Drant/Qua-Drant.git"
+CNB = "https://cnb.cool/qua_drant/Qua-Drant.git"
+MAIN, TAGS = "+refs/heads/main:refs/heads/main", "+refs/tags/*:refs/tags/*"
+CNB_PATH = "/qua_drant/Qua-Drant.git"
+
+
+def git(*arguments: str, cwd: Path) -> str:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_EMAIL="t@example.test")
+    return subprocess.run(["git", *arguments], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+
+
+HTTP_BACKEND = shutil.which("git-http-backend", path=git("--exec-path", cwd=ROOT_DIR).strip())
+
+
+class CnbHandler(http.server.BaseHTTPRequestHandler):
+    """Anyone may read; pushing needs the token. `server.answer` replaces every response."""
+
+    def handle_request(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        path, _, query = self.path.partition("?")
+        given = self.headers.get("Authorization")
+        self.server.requests.append((self.command, self.path, given))
+        if self.server.answer:
+            status, headers = self.server.answer
+            return self.reply(status, headers, f"seen: {given} {' '.join(SECRET_FORMS)}\n".encode())
+        allowed = given == f"Basic {sync.basic_credential(TOKEN)}"
+        if "receive-pack" in self.path and not allowed:
+            return self.reply(401, {"WWW-Authenticate": "Basic", "Content-Type": "text/plain"}, b"who are you\n")
+        env = {**os.environ, "GIT_PROJECT_ROOT": str(self.server.root), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+               "QUERY_STRING": query, "REQUEST_METHOD": self.command, "CONTENT_LENGTH": str(len(body)),
+               "CONTENT_TYPE": self.headers.get("Content-Type", ""), "REMOTE_ADDR": "127.0.0.1",
+               "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+               "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""), **({"REMOTE_USER": "cnb"} if allowed else {})}
+        output = subprocess.run([HTTP_BACKEND], env=env, input=body, capture_output=True, check=False).stdout
+        head, _, payload = output.partition(b"\r\n\r\n")
+        headers = dict(line.split(": ", 1) for line in head.decode().splitlines() if ": " in line)
+        self.reply(int(headers.pop("Status", "200").split()[0]), headers, payload)
+
+    do_GET = do_POST = handle_request
+
+    def reply(self, status: int, headers: dict, payload: bytes) -> None:
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *arguments: object) -> None:
+        pass
+
+
+class SyncCase(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / "github"
+        self.source.mkdir()
+        git("init", "--quiet", "-b", "main", cwd=self.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "one", cwd=self.source)
+        self.target = self.root / "cnb" / CNB_PATH.strip("/")
+        self.target.mkdir(parents=True)
+        git("init", "--quiet", "--bare", "-b", "unborn", ".", cwd=self.target)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CnbHandler)
+        self.server.root, self.server.requests, self.server.answer = self.root / "cnb", [], None
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.address = f"http://127.0.0.1:{self.server.server_address[1]}"
+        for patch in (mock.patch.object(sync, "SOURCE_URL", str(self.source)),
+                      mock.patch.object(sync, "TARGET_URL", self.address + CNB_PATH),
+                      mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def add_other_refs(self) -> None:
+        """Two tags, one of them off main, plus the refs that must stay behind."""
+        git("tag", "-a", "v1", "-m", "v1", cwd=self.source)
+        git("checkout", "--quiet", "-b", "a-feature", cwd=self.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "two", cwd=self.source)
+        git("tag", "v2-off-main", cwd=self.source)
+        git("update-ref", "refs/pull/1/head", "HEAD", cwd=self.source)
+        git("checkout", "--quiet", "main", cwd=self.source)
+
+    def refs(self, folder: Path) -> dict:
+        return sync.parse_refs(git("for-each-ref", "--format=%(objectname) %(refname)", cwd=folder))
+
+    def pushes(self) -> list:
+        return [request for request in self.server.requests if request[0] == "POST" and "receive-pack" in request[1]]
+
+    def run_main(self, token: str = TOKEN) -> tuple:
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"CNB_SYNC_TOKEN": token, "GITHUB_ACTIONS": "true"}):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                code = sync.main([])
+        return code, output.getvalue()
+
+
+class SyncTests(SyncCase):
+    def test_pushes_main_and_tags_and_nothing_else(self) -> None:
+        self.add_other_refs()
+        code, output = self.run_main()
+        self.assertEqual((code, output.count("\n")), (0, 1), output)
+        self.assertRegex(output, r"^in sync: main at [0-9a-f]{12}, 2 tag\(s\)$")
+        source = self.refs(self.source)
+        self.assertEqual(sorted(source), ["refs/heads/a-feature", "refs/heads/main", "refs/pull/1/head",
+                                          "refs/tags/v1", "refs/tags/v2-off-main"])
+        self.assertEqual(self.refs(self.target), {
+            name: source[name] for name in ("refs/heads/main", "refs/tags/v1", "refs/tags/v2-off-main")})
+        self.assertEqual({urllib.parse.urlsplit(path).path.removeprefix(CNB_PATH) for _, path, _ in self.server.requests},
+                         {"/info/refs", "/git-receive-pack", "/git-upload-pack"})
+
+    def test_works_without_any_tag(self) -> None:
+        code, output = self.run_main()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.refs(self.target), self.refs(self.source))
+
+    def test_repeat_changes_nothing_and_rewritten_history_is_followed(self) -> None:
+        self.add_other_refs()
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(len(self.pushes()), 1)
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(len(self.pushes()), 1)
+        git("update-ref", "refs/heads/only-on-cnb", "refs/heads/main", cwd=self.target)
+        git("commit", "--quiet", "--amend", "--allow-empty", "-m", "rewritten", cwd=self.source)
+        git("tag", "-f", "v2-off-main", "main", cwd=self.source)
+        git("tag", "-d", "v1", cwd=self.source)
+        self.assertEqual(self.run_main()[0], 0)
+        source, target = self.refs(self.source), self.refs(self.target)
+        for name in ("refs/heads/main", "refs/tags/v2-off-main"):
+            self.assertEqual(target[name], source[name])
+        self.assertLessEqual({"refs/heads/only-on-cnb", "refs/tags/v1"}, set(target))  # kept, never deleted
+
+    def test_mismatch_after_the_push_is_an_error(self) -> None:
+        real = sync.run_git
+
+        def interfering(folder: Path, *arguments: str, **options: str) -> str:
+            result = real(folder, *arguments, **options)
+            if arguments[0] == "push":
+                git("update-ref", "-d", "refs/heads/main", cwd=self.target)
+            return result
+
+        with mock.patch.object(sync, "run_git", interfering):
+            code, output = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("::error::SyncError: 1 ref(s) differ on CNB after the push, first: refs/heads/main", output)
+
+    def test_missing_main_is_an_error_and_nothing_is_pushed(self) -> None:
+        git("branch", "-m", "main", "renamed", cwd=self.source)
+        self.assertEqual(self.run_main()[0], 1)
+        self.assertEqual(self.server.requests, [])
+
+
+class FailureTests(SyncCase):
+    def assert_red(self, code: int, output: str) -> None:
+        self.assertEqual((code, output.count("::error::"), output.count("\n")), (1, 1, 1), output)
+        self.assertEqual([form for form in SECRET_FORMS if form in output], [])
+        self.assertNotIn("Traceback", output)
+
+    def test_rejected_tokens_turn_the_run_red_even_without_changes(self) -> None:
+        for already_in_sync in (False, True):
+            if already_in_sync:
+                self.server.answer = None
+                self.assertEqual(self.run_main()[0], 0)
+            for status in (401, 403):
+                with self.subTest(status=status, already_in_sync=already_in_sync):
+                    self.server.answer = (status, {"Content-Type": "text/plain", "WWW-Authenticate": "Basic"})
+                    code, output = self.run_main()
+                    self.assert_red(code, output)
+                    self.assertIn("git push failed", output)
+                    self.assertIn("repo-code:rw", output)
+            self.server.answer = None
+            self.assert_red(*self.run_main("another-token-0123456789"))
+
+    def test_other_responses_turn_the_run_red(self) -> None:
+        for status, headers in ((404, {}), (500, {}), (200, {"Content-Type": "text/html"})):
+            with self.subTest(status=status):
+                self.server.answer = (status, headers)
+                self.assert_red(*self.run_main())
+        self.assertEqual(self.refs(self.target), {})
+
+    def test_redirects_are_not_followed(self) -> None:
+        self.server.answer = (302, {"Location": f"{self.address}/other/place.git/info/refs?service=git-receive-pack"})
+        self.assert_red(*self.run_main())
+        self.assertEqual([path for _, path, _ in self.server.requests if not path.startswith(CNB_PATH + "/")], [])
+
+    def test_timeouts_and_crashes_are_reported_without_secrets(self) -> None:
+        for error, text in ((subprocess.TimeoutExpired("git", 1), "timed out"), (OSError(" ".join(SECRET_FORMS)), "***")):
+            with self.subTest(error=type(error)), mock.patch.object(sync.subprocess, "run", side_effect=error):
+                code, output = self.run_main()
+            self.assert_red(code, output)
+            self.assertIn(text, output)
+
+
+class CommandTests(unittest.TestCase):
+    """The complete list of what git is asked to do, with the real addresses."""
+
+    def test_exact_commands_and_where_the_token_goes(self) -> None:
+        seen = []
+
+        def fake_run(command: list, **options: object) -> subprocess.CompletedProcess:
+            seen.append((command, options["env"]))
+            refs = b"a" * 40 + b" refs/heads/main\n" if {"for-each-ref", "ls-remote"} & set(command) else b""
+            return subprocess.CompletedProcess(command, 0, refs, b"")
+
+        hostile = {"CNB_SYNC_TOKEN": TOKEN, "CNB_TOKEN": "x", "GITHUB_TOKEN": "x", "GH_TOKEN": "x", "GIT_TRACE_CURL": "1",
+                   "GIT_SSL_NO_VERIFY": "1", "GIT_CONFIG_PARAMETERS": "'http.proxy=x'", "GIT_DIR": "x", "SSH_ASKPASS": "x"}
+        with mock.patch.dict(os.environ, hostile), mock.patch.object(sync.subprocess, "run", fake_run):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sync.main([]), 0)
+            self.assertNotIn("CNB_SYNC_TOKEN", os.environ)
+        safe = ["git", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true", "--git-dir"]
+        self.assertEqual([command[:len(safe)] for command, _ in seen], [safe] * 5)
+        self.assertEqual([command[len(safe) + 1:] for command, _ in seen], [
+            ["init", "--quiet", "--bare", "--template="],
+            ["fetch", "--quiet", "--no-tags", GITHUB, MAIN, TAGS],
+            ["for-each-ref", "--format=%(objectname) %(refname)"],
+            ["push", "--quiet", "--no-verify", CNB, MAIN, TAGS],
+            ["ls-remote", CNB],
+        ])
+        for command, env in seen:
+            self.assertFalse([form for form in SECRET_FORMS if form in " ".join(command)])
+            self.assertEqual(set(hostile) & set(env), set())
+            self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"]), ("1", os.devnull))
+            holders = {name for name, value in env.items() if any(form in value for form in SECRET_FORMS)}
+            self.assertEqual(holders, {"GIT_CONFIG_VALUE_0"} if CNB in command else set())
+            if CNB in command:
+                self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
+                                 ("1", f"http.{CNB}.extraHeader", "Authorization: Basic " + sync.basic_credential(TOKEN)))
+
+    def test_nothing_can_be_chosen_from_outside(self) -> None:
+        for arguments in (["--repo", "Qua-Drant"], ["--mirror"], ["https://example.test/x.git"]):
+            with self.subTest(arguments=arguments), mock.patch.object(sync.subprocess, "run") as run:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                    sync.main(arguments)
+                self.assertEqual(stopped.exception.code, 2)
+                run.assert_not_called()
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        read = re.findall(r"""environ(?:\.\w+\(|\[)["'](\w+)|getenv\(["'](\w+)""", source)
+        self.assertEqual({name for pair in read for name in pair if name}, {"CNB_SYNC_TOKEN", "GITHUB_ACTIONS"})
+
+    def test_missing_or_malformed_token_never_starts_git(self) -> None:
+        for value, code, text in ((None, 0, "::notice::"), ("  ", 0, "::notice::"), ("short", 1, "::error::"),
+                                  ("with space inside", 1, "::error::"), ("line\nbreak-token", 1, "::error::")):
+            output = io.StringIO()
+            with self.subTest(value=value), mock.patch.object(sync.subprocess, "run") as run:
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "CNB_SYNC_TOKEN": value or ""}):
+                    if value is None:
+                        del os.environ["CNB_SYNC_TOKEN"]
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(sync.main([]), code)
+                run.assert_not_called()
+                self.assertIn(text, output.getvalue())
+                self.assertNotIn(value or "\0", output.getvalue())
+
+    def test_every_form_of_the_token_is_redacted(self) -> None:
+        for form in SECRET_FORMS:
+            self.assertEqual(sync.scrub(f"a {form} b", TOKEN), "a *** b")
+        self.assertNotIn("abcdefghijklmnopqrst", sync.scrub("Authorization: Basic abcdefghijklmnopqrst", TOKEN))
+
+
+class WorkflowTests(unittest.TestCase):
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    def test_triggers_permissions_and_secret_use(self) -> None:
+        self.assertIn("on:\n  schedule:\n    - cron: '45 3 * * *'\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\n",
+                      self.text)
+        self.assertEqual(self.text.count("permissions:"), 1)
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", self.text)), {"CNB_SYNC_TOKEN"})
+        self.assertIn("persist-credentials: false", self.text)
+        self.assertNotIn("continue-on-error", self.text)
+
+    def test_actions_are_pinned_and_expressions_stay_out_of_shell(self) -> None:
+        self.assertRegex(self.text, r"uses: \S+")
+        for action in re.findall(r"uses: (\S+)", self.text):
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+        for script in re.findall(r"run: (?:\|\n((?: {10}.*\n)+)|(.*))", self.text):
+            self.assertNotIn("${{", "".join(script))
+
+    def test_everything_after_the_check_needs_the_secret(self) -> None:
+        steps = self.text.split("      - name: ")[1:]
+        self.assertNotIn("if:", steps[0])
+        for step in steps[1:]:
+            self.assertIn("if: steps.config.outputs.ready == 'true'", step)
+        self.assertTrue(steps[-1].endswith("run: python3 scripts/sync_cnb_backup.py\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()
