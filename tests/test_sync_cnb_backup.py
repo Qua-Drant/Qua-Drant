@@ -42,10 +42,17 @@ MAIN, TAGS = "+refs/heads/main:refs/heads/main", "+refs/tags/*:refs/tags/*"
 CNB_PATH = "/qua_drant/Qua-Drant.git"
 
 
-def git(*arguments: str, cwd: Path) -> str:
+ASSETS = "https://cnb.cool/qua_drant/Qua-Drant/-/git/raw/main/assets/"
+README = """Text about `<picture>` and ./assets/hero-dark.svg stays.
+<a href="./README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">\
+<source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg"><img src="./assets/hero-light.svg"></picture></a>
+"""
+
+
+def git(*arguments: str, cwd: Path, **variables: str) -> str:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t",
-               GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_EMAIL="t@example.test")
+               GIT_AUTHOR_EMAIL="t@example.test", GIT_COMMITTER_EMAIL="t@example.test", **variables)
     return subprocess.run(["git", *arguments], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
 
 
@@ -123,8 +130,19 @@ class SyncCase(unittest.TestCase):
         git("update-ref", "refs/pull/1/head", "HEAD", cwd=self.source)
         git("checkout", "--quiet", "main", cwd=self.source)
 
+    def commit_homepage(self, readme: str = README, day: int = 2) -> str:
+        """A commit on GitHub's main with fixed content and dates, so its SHA is fixed as well."""
+        (self.source / "assets").mkdir(exist_ok=True)
+        for name, text in (("README.md", readme), ("README.zh-CN.md", "\u4e2d\u6587\n" + README), ("other.md", README),
+                           ("assets/hero-dark.svg", "<svg/>"), ("assets/hero-light.svg", "<svg />")):
+            (self.source / name).write_bytes(text.encode("utf-8"))
+        git("add", ".", cwd=self.source)
+        git("commit", "--quiet", "--allow-empty", "-m", "homepage", cwd=self.source,
+            GIT_AUTHOR_DATE=f"2026-01-0{day}T03:04:05+0800", GIT_COMMITTER_DATE=f"2026-01-0{day}T06:07:08-0330")
+        return git("rev-parse", "HEAD", cwd=self.source).strip()
+
     def refs(self, folder: Path) -> dict:
-        return sync.parse_refs(git("for-each-ref", "--format=%(objectname) %(refname)", cwd=folder))
+        return sync.parse_refs(git("for-each-ref", "--format=%(objectname) %(refname)", cwd=folder).encode())
 
     def pushes(self) -> list:
         return [request for request in self.server.requests if request[0] == "POST" and "receive-pack" in request[1]]
@@ -142,7 +160,7 @@ class SyncTests(SyncCase):
         self.add_other_refs()
         code, output = self.run_main()
         self.assertEqual((code, output.count("\n")), (0, 1), output)
-        self.assertRegex(output, r"^in sync: main at [0-9a-f]{12}, 2 tag\(s\)$")
+        self.assertRegex(output, r"^in sync: main at ([0-9a-f]{12}) \(GitHub \1\), 2 tag\(s\)$")
         source = self.refs(self.source)
         self.assertEqual(sorted(source), ["refs/heads/a-feature", "refs/heads/main", "refs/pull/1/head",
                                           "refs/tags/v1", "refs/tags/v2-off-main"])
@@ -192,6 +210,99 @@ class SyncTests(SyncCase):
         self.assertEqual(self.server.requests, [])
 
 
+class AdaptTests(SyncCase):
+    """CNB gets the GitHub commit plus one commit that only changes image addresses in the READMEs."""
+
+    # Fixed on purpose: a different SHA for the same input would mean a new push every day.
+    ADAPTED = "07592b255be5b23defbf37f7c0b417920d5e0cfd"
+
+    def setUp(self) -> None:
+        super().setUp()
+        git("checkout", "--quiet", "--orphan", "fresh", cwd=self.source)
+        git("branch", "-D", "--quiet", "main", cwd=self.source)
+        git("branch", "-m", "main", cwd=self.source)
+
+    def show(self, name: str) -> bytes:
+        return subprocess.run(["git", "--git-dir", str(self.target), "cat-file", "-p", name], check=True,
+                              capture_output=True).stdout
+
+    def test_extra_commit_is_reproducible_and_changes_nothing_else(self) -> None:
+        upstream = self.commit_homepage()
+        git("tag", "v1", cwd=self.source)
+        code, output = self.run_main()
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"main at {self.ADAPTED[:12]} (GitHub {upstream[:12]}), 1 tag(s)", output)
+        self.assertEqual(self.refs(self.target), {"refs/heads/main": self.ADAPTED, "refs/tags/v1": upstream})
+        self.assertEqual(self.refs(self.source)["refs/heads/main"], upstream)
+        header, _, message = self.show("main").decode().partition("\n\n")
+        identity = "Qua-Drant <151658217+Qua-Drant@users.noreply.github.com>"
+        self.assertEqual(header.splitlines()[1:], [
+            f"parent {upstream}", f"author {identity} 1767294245 +0800", f"committer {identity} 1767346628 -0330"])
+        self.assertEqual(message.encode(), sync.ADAPTED_MESSAGE)
+        self.assertEqual(git("diff", "--name-only", upstream, "main", cwd=self.target).split(), ["README.md", "README.zh-CN.md"])
+        for name in ("README.md", "README.zh-CN.md"):
+            before, after = self.show(f"{upstream}:{name}").decode(), self.show(f"main:{name}").decode()
+            self.assertEqual(after.count(f'srcset="{ASSETS}hero-'), 2)
+            self.assertEqual(after.replace(f'srcset="{ASSETS}', 'srcset="./assets/'), before)
+
+        self.assertEqual(self.run_main()[0], 0)  # from scratch in a new folder, so built again
+        self.assertEqual((len(self.pushes()), self.refs(self.target)["refs/heads/main"]), (1, self.ADAPTED))
+
+    def test_next_upstream_commit_replaces_the_adapted_one(self) -> None:
+        self.commit_homepage()
+        self.assertEqual(self.run_main()[0], 0)
+        upstream = self.commit_homepage(day=3)
+        self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(git("rev-parse", "main^", cwd=self.target).strip(), upstream)
+        self.assertEqual(git("rev-list", "--count", "main", cwd=self.target).strip(), "3")  # two from GitHub, one adapted
+
+    def test_nothing_to_adapt_means_no_extra_commit(self) -> None:
+        for readme in ("plain\n", README.replace("./assets/", ASSETS)):
+            self.commit_homepage(readme)
+            (self.source / "README.zh-CN.md").unlink()
+            git("commit", "--quiet", "--all", "--amend", "-m", "one language", cwd=self.source)
+            upstream = git("rev-parse", "HEAD", cwd=self.source).strip()
+            self.assertEqual(self.run_main()[0], 0)
+            self.assertEqual(self.refs(self.target)["refs/heads/main"], upstream)
+
+    def test_only_sources_directly_inside_a_picture_are_rewritten(self) -> None:
+        kept = (b'`<picture>` in text <img src="./assets/a.svg"> <a href="./README.md">x</a> srcset="./assets/a.svg"\r\n\xff\n'
+                b'<picture><source srcset="https://example.test/a.svg"></picture>')
+        self.assertEqual(sync.adapt_readme(kept, {b"a.svg"}), kept)
+        for before in (b'<picture>\n  <source media="x" srcset="./assets/a.svg" />',
+                       b'<PICTURE class="x"><SOURCE SRCSET="./assets/a.svg">'):
+            self.assertEqual(sync.adapt_readme(kept + before, {b"a.svg"}),
+                             kept + before.replace(b"./assets/", ASSETS.encode()))
+
+    def test_addresses_that_would_stay_broken_are_refused(self) -> None:
+        for address in ('"./assets/missing.svg"', '"./assets/A.svg"', '"./assets/../README.md"', '"./assets/sub/a.svg"',
+                        '"assets/a.svg"', '"./assets/a.svg 2x"', "'./assets/a.svg'", "./assets/a.svg", '""',
+                        '"http://example.test/a.svg"', '"//example.test/a.svg"'):
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError, "^README image"):
+                sync.adapt_readme(f"<picture><source srcset={address}></picture>".encode(), {b"a.svg"})
+        for start in ("", "<picture><b></b>"):  # not directly inside a picture
+            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "^README image"):
+                sync.adapt_readme(f'{start}<source srcset="./assets/a.svg">'.encode(), {b"a.svg"})
+
+    def test_a_refused_address_stops_the_sync_before_the_push(self) -> None:
+        self.commit_homepage()
+        self.assertEqual(self.run_main()[0], 0)
+        self.server.requests.clear()
+        self.commit_homepage(README + '<picture><source srcset="./assets/missing.svg"></picture>')
+        code, output = self.run_main()
+        self.assertEqual((code, output), (1, "::error::ValueError: README image is not in assets/: missing.svg\n"))
+        self.assertEqual((self.server.requests, self.refs(self.target)["refs/heads/main"]), ([], self.ADAPTED))
+
+    def test_a_link_in_assets_is_not_an_image(self) -> None:
+        self.commit_homepage(README + '<picture><source srcset="./assets/link.svg"></picture>')
+        blob = git("rev-parse", "HEAD:README.md", cwd=self.source).strip()
+        git("update-index", "--add", "--cacheinfo", f"120000,{blob},assets/link.svg", cwd=self.source)
+        git("commit", "--quiet", "-m", "link", cwd=self.source)
+        code, output = self.run_main()
+        self.assertEqual((code, self.server.requests), (1, []))
+        self.assertIn("README image is not in assets/: link.svg", output)
+
+
 class FailureTests(SyncCase):
     def assert_red(self, code: int, output: str) -> None:
         self.assertEqual((code, output.count("::error::"), output.count("\n")), (1, 1, 1), output)
@@ -238,11 +349,29 @@ class CommandTests(unittest.TestCase):
 
     def test_exact_commands_and_where_the_token_goes(self) -> None:
         seen = []
+        upstream, readme, blob, tree, adapted = (letter * 40 for letter in "abcde")
+        refs = f"{adapted} refs/heads/main\n"
+        answers = [
+            (["init", "--quiet", "--bare", "--template="], ""),
+            (["fetch", "--quiet", "--no-tags", GITHUB, MAIN, TAGS], ""),
+            (["rev-parse", "refs/heads/main"], upstream + "\n"),
+            (["ls-tree", "-z", upstream], f"100644 blob {readme}\tREADME.md\0"),
+            (["ls-tree", "-z", upstream, "assets/"], f"100644 blob {readme}\tassets/hero-dark.svg\0"
+             f"100644 blob {readme}\tassets/hero-light.svg\0"),
+            (["cat-file", "blob", readme], README),
+            (["hash-object", "-w", "--stdin"], blob + "\n"),
+            (["cat-file", "commit", upstream], f"tree {tree}\nauthor t <t> 1 +0000\ncommitter t <t> 2 +0000\n\nx\n"),
+            (["mktree", "-z"], tree + "\n"),
+            (["hash-object", "-w", "-t", "commit", "--stdin"], adapted + "\n"),
+            (["update-ref", "refs/heads/main", adapted, upstream], ""),
+            (["for-each-ref", "--format=%(objectname) %(refname)"], refs),
+            (["push", "--quiet", "--no-verify", CNB, MAIN, TAGS], ""),
+            (["ls-remote", CNB], refs),
+        ]
 
         def fake_run(command: list, **options: object) -> subprocess.CompletedProcess:
             seen.append((command, options["env"]))
-            refs = b"a" * 40 + b" refs/heads/main\n" if {"for-each-ref", "ls-remote"} & set(command) else b""
-            return subprocess.CompletedProcess(command, 0, refs, b"")
+            return subprocess.CompletedProcess(command, 0, answers[len(seen) - 1][1].encode(), b"")
 
         hostile = {"CNB_SYNC_TOKEN": TOKEN, "CNB_TOKEN": "x", "GITHUB_TOKEN": "x", "GH_TOKEN": "x", "GIT_TRACE_CURL": "1",
                    "GIT_SSL_NO_VERIFY": "1", "GIT_CONFIG_PARAMETERS": "'http.proxy=x'", "GIT_DIR": "x", "SSH_ASKPASS": "x"}
@@ -251,14 +380,8 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(sync.main([]), 0)
             self.assertNotIn("CNB_SYNC_TOKEN", os.environ)
         safe = ["git", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true", "--git-dir"]
-        self.assertEqual([command[:len(safe)] for command, _ in seen], [safe] * 5)
-        self.assertEqual([command[len(safe) + 1:] for command, _ in seen], [
-            ["init", "--quiet", "--bare", "--template="],
-            ["fetch", "--quiet", "--no-tags", GITHUB, MAIN, TAGS],
-            ["for-each-ref", "--format=%(objectname) %(refname)"],
-            ["push", "--quiet", "--no-verify", CNB, MAIN, TAGS],
-            ["ls-remote", CNB],
-        ])
+        self.assertEqual([command[:len(safe)] for command, _ in seen], [safe] * len(answers))
+        self.assertEqual([command[len(safe) + 1:] for command, _ in seen], [command for command, _ in answers])
         for command, env in seen:
             self.assertFalse([form for form in SECRET_FORMS if form in " ".join(command)])
             self.assertEqual(set(hostile) & set(env), set())
