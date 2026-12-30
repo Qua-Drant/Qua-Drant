@@ -70,7 +70,7 @@
       <a href="https://github.com/Qua-Drant/Tideline">
         <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/tideline-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/tideline-light.svg"><img src="./assets/tideline-light.svg" alt="Tideline — Hand-drawn nautical workspace in Obsidian" width="100%"></picture>
       </a>
-      <p><strong><a href="https://github.com/Qua-Drant/Tideline">Tideline</a></strong> &nbsp;<code><!-- stats:star:Tideline -->★39<!-- /stats:star:Tideline --> · TypeScript · Obsidian</code></p>
+      <p><strong><a href="https://github.com/Qua-Drant/Tideline">Tideline</a></strong> &nbsp;<code><!-- stats:star:Tideline -->★40<!-- /stats:star:Tideline --> · TypeScript · Obsidian</code></p>
       <p>A hand-drawn nautical workspace for reading and writing in Obsidian.</p>
     </td>
     <td width="50%" valign="top">
@@ -143,13 +143,13 @@
 <h2><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/icon-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/icon-city-light.svg"><img src="./assets/icon-city-light.svg" alt="Commit City" width="20" height="20"></picture> Commit City</h2>
 
 <div align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 379 (as of 2026-12-29 UTC; peak DEC: 276)" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/commit-city-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/commit-city-light.svg"><img src="./assets/commit-city-light.svg" alt="2026 PUBLIC COMMITS: 379 (as of 2026-12-30 UTC; peak DEC: 276)" width="100%"></picture>
 </div>
 
 <details>
 <summary>Data &amp; Display Notes</summary>
 
-- **Metric**: **<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->379<!-- /stats:commits:total -->** (as of **<!-- stats:commits:as_of -->2026-12-29<!-- /stats:commits:as_of --> UTC**, peak **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**: <!-- stats:commits:peak_count -->276<!-- /stats:commits:peak_count -->). Counted strictly from public repository commit contributions (`contributionsCollection.commitContributionsByRepository` with `isPrivate == false` and `restrictedContributionsCount == 0`); never mixed with **<!-- stats:contributions:total -->519<!-- /stats:contributions:total --> public contributions** (including PRs, issues, and repository creations).
+- **Metric**: **<!-- stats:year -->2026<!-- /stats:year --> PUBLIC COMMITS: <!-- stats:commits:total -->379<!-- /stats:commits:total -->** (as of **<!-- stats:commits:as_of -->2026-12-30<!-- /stats:commits:as_of --> UTC**, peak **<!-- stats:commits:peak -->DEC<!-- /stats:commits:peak -->**: <!-- stats:commits:peak_count -->276<!-- /stats:commits:peak_count -->). Counted strictly from public repository commit contributions (`contributionsCollection.commitContributionsByRepository` with `isPrivate == false` and `restrictedContributionsCount == 0`); never mixed with **<!-- stats:contributions:total -->519<!-- /stats:contributions:total --> public contributions** (including PRs, issues, and repository creations).
 - **Reproducible refresh**:
   - Offline deterministic rebuild: `python scripts/update_profile_data.py --input data/profile-stats.json`
   - Live public refresh: `python scripts/update_profile_data.py --live`
