@@ -364,6 +364,11 @@ def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
+def _year_or_current(year: Optional[int]) -> int:
+    """Return ``year``, or the current UTC year when it is None."""
+    return _utc_now().year if year is None else year
+
+
 def _live_window(
     year: int,
     as_of_utc: Optional[str],
@@ -563,13 +568,17 @@ def _parse_commit_months(cc: Dict[str, Any], year: int) -> Tuple[List[Dict[str, 
 def fetch_live_stats(
     *,
     owner: str = "Qua-Drant",
-    year: int = 2026,
+    year: Optional[int] = None,
     as_of_utc: Optional[str] = None,
     token: Optional[str] = None,
     timeout: float = 15.0,
     opener: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
-    """Fetch public repositories and public commit contributions from GitHub APIs."""
+    """Fetch public repositories and public commit contributions from GitHub APIs.
+
+    ``year`` defaults to the current UTC year.
+    """
+    year = _year_or_current(year)
     today_utc, window_start, window_end = _live_window(year, as_of_utc)
     common_headers = _auth_headers(token)
 
@@ -648,7 +657,7 @@ def fetch_live_stats_with_fallback(
     previous: Dict[str, Any],
     *,
     owner: str = "Qua-Drant",
-    year: int = 2026,
+    year: Optional[int] = None,
     as_of_utc: Optional[str] = None,
     token: Optional[str] = None,
     timeout: float = 15.0,
@@ -659,13 +668,15 @@ def fetch_live_stats_with_fallback(
 
     Items are refreshed independently: per-repository stars (REST), public contributions total and
     public commit months (GraphQL). A failed item keeps its value from ``previous`` and is reported
-    through ``log``; successfully fetched items are still applied.
+    through ``log``; successfully fetched items are still applied. ``year`` defaults to the current
+    UTC year.
 
     When ``year`` or ``owner`` differs from ``previous``, the GraphQL items switch together: the new
     period is applied only if both commits and contributions are fetched; otherwise year, window,
     commits and contributions all stay at the previous snapshot. Stars are refreshed either way.
     """
     emit = log or (lambda msg: print(msg, file=sys.stderr))
+    year = _year_or_current(year)
     validate_stats(previous)
     merged = json.loads(json.dumps(previous))
     common_headers = _auth_headers(token)
@@ -1610,7 +1621,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     mode_group.add_argument("--live", action="store_true", help="Fetch live public stats from GitHub REST + GraphQL APIs.")
     parser.add_argument("--root", type=Path, default=None, help="Repository root directory (defaults to parent of scripts/).")
     parser.add_argument("--owner", default="Qua-Drant", help="GitHub username for --live mode.")
-    parser.add_argument("--year", type=int, default=2026, help="Contribution year for --live mode.")
+    parser.add_argument("--year", type=int, default=None, help="Contribution year for --live mode (default: current UTC year).")
     parser.add_argument("--as-of", default=None, help="Override UTC end date (YYYY-MM-DD) for --live mode.")
     parser.add_argument("--write-json", action="store_true", help="Also write normalized stats JSON in --input mode.")
     return parser
