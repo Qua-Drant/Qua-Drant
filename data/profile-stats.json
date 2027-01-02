@@ -7,18 +7,18 @@
   "metric": "public_commits",
   "source": "GitHub GraphQL contributionsCollection.commitContributionsByRepository (isPrivate == false, restrictedContributionsCount == 0)",
   "restricted_contributions_count": 0,
-  "total_public_commits": 4,
-  "total_public_contributions": 7,
+  "total_public_commits": 5,
+  "total_public_contributions": 9,
   "peak_month": "JAN",
   "months": [
     {
       "month": "JAN",
-      "commits": 4,
+      "commits": 5,
       "dominant_lang": "PY",
       "languages": {
         "PY": 2,
-        "TS": 1,
-        "VUE": 1
+        "VUE": 2,
+        "TS": 1
       }
     },
     {
